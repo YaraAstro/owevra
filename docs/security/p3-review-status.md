@@ -1,6 +1,6 @@
 # P3 Security Review & Enablement Gate (T30–T33)
 
-**Current Posture:** Independent review remains pending. A time-limited owner approval can authorize v1 staging verification through the approval API, subject to the existing scope, containment, credential, and budget checks. The CLI's separate `scan-hosted` command permits only a bounded, unauthenticated HTTPS `HEAD` check of an explicitly named public origin; it does not invoke the browser or external scanners.
+**Current Posture:** Independent review remains pending. A time-limited owner approval can authorize v1 staging verification through the approval API, subject to the existing scope, containment, credential, and budget checks. The CLI's separate `scan-hosted` command permits a bounded, unauthenticated HTTPS `HEAD` check or optional same-origin static HTML crawl; it does not invoke the browser or external scanners.
 
 ## Mandatory Independent Review Gate
 
@@ -49,4 +49,4 @@ This defers independent review; it does not mark it complete. Existing origin/pa
 | T30 Rootless Podman Verification     | Rootless `podman-machine-default` (`rootless: true`) verified                                                                             | `PENDING_INDEPENDENT_REVIEW`  |
 | T31 ZAP & `testssl.sh` Integration   | Passive fixture-only adapter & worker verified (`docs/security/zap-integration.md`)                                                       | `PENDING_INDEPENDENT_REVIEW`  |
 | T32 Role, Tenant & Workflow Rules    | Synthetic `fixtures/auth-app` & `authorization.ts` verified; ELANDRO/POBEMA staging gated (`docs/security/asvs-access-control-review.md`) | `PENDING_INDEPENDENT_REVIEW`  |
-| T31–T33 Active / Full External Modes | Disabled by default (`deeperScanningEnabled: false`, `allowNonFixtureModes: false`); the narrow `scan-hosted` header check is separate    | `PENDING_INDEPENDENT_REVIEW`  |
+| T31–T33 Active / Full External Modes | Disabled by default (`deeperScanningEnabled: false`, `allowNonFixtureModes: false`); bounded `scan-hosted` HTTP checks are separate       | `PENDING_INDEPENDENT_REVIEW`  |

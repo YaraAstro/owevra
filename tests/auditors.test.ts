@@ -43,6 +43,92 @@ async function makeTempArtifactsDir() {
 }
 
 describe('native auditors: responsive, security, discoverability', () => {
+  it('runs supplied routes and sitemap discovery through the navigation auditor', async () => {
+    const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
+    cleanups.push(fixture.close);
+    const artifactsRoot = await makeTempArtifactsDir();
+    const resolved = loadConfigFromString(JSON.stringify({
+      version: 1,
+      profile: 'quick',
+      target: {
+        baseUrl: `${fixture.origin}/good`,
+        routes: ['/crawl-runtime-error'],
+        includeSitemap: true,
+      },
+      scope: {
+        mode: 'fixture',
+        allowedOrigins: [fixture.origin],
+        maxPages: 3,
+        maxDepth: 1,
+        maxRequests: 30,
+      },
+      browsers: ['chromium'],
+      viewports: [{ width: 375, height: 812 }],
+      auditors: ['navigation'],
+    }), { format: 'json' });
+
+    const output = await runAudit({ resolvedConfig: resolved, artifactsRoot });
+    const targets = output.result.results
+      .filter((result) => result.ruleId === 'navigation.page-load')
+      .map((result) => result.targetId);
+    expect(targets).toEqual([
+      `${fixture.origin}/good`,
+      `${fixture.origin}/crawl-runtime-error`,
+      `${fixture.origin}/disc-good`,
+    ]);
+    const ledgerEv = output.result.artifacts.find((artifact) => artifact.source === 'crawler');
+    const savedLedger = await readEvidence(output.artifactDir, ledgerEv!);
+    expect(savedLedger.ok).toBe(true);
+    if (savedLedger.ok) {
+      expect(JSON.parse(savedLedger.bytes.toString('utf8')).counts.tested).toBe(3);
+    }
+  }, 25_000);
+
+  it('reports a saved page error after the crawl reaches its page ceiling', async () => {
+    const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
+    cleanups.push(fixture.close);
+    const artifactsRoot = await makeTempArtifactsDir();
+    const resolved = loadConfigFromString(
+      JSON.stringify({
+        version: 1,
+        profile: 'quick',
+        target: { baseUrl: `${fixture.origin}/crawl-runtime-error` },
+        scope: {
+          mode: 'fixture',
+          allowedOrigins: [fixture.origin],
+          maxPages: 1,
+          maxDepth: 1,
+          maxRequests: 20,
+        },
+        browsers: ['chromium'],
+        viewports: [{ width: 375, height: 812 }],
+        auditors: ['navigation', 'compatibility'],
+      }),
+      { format: 'json' },
+    );
+
+    const output = await runAudit({ resolvedConfig: resolved, artifactsRoot });
+    const consoleResult = output.result.results.find(
+      (result) => result.ruleId === 'OWERVA-COMPAT-CONSOLE-FAILURE',
+    );
+    expect(consoleResult?.outcome).toBe('failed');
+    expect(consoleResult?.reason).toContain('1 console error(s)');
+    expect(output.result.findings.some(
+      (finding) => finding.ruleId === 'OWERVA-COMPAT-CONSOLE-FAILURE',
+    )).toBe(true);
+    const ledgerEv = output.result.artifacts.find((artifact) => artifact.source === 'crawler');
+    expect(ledgerEv).toBeDefined();
+    const savedLedger = await readEvidence(output.artifactDir, ledgerEv!);
+    expect(savedLedger.ok).toBe(true);
+    if (savedLedger.ok) {
+      expect(JSON.parse(savedLedger.bytes.toString('utf8')).entries.some(
+        (entry: { disposition: string; reason?: string }) =>
+          entry.disposition === 'budget-skipped' &&
+          entry.reason?.includes('Page budget exhausted'),
+      )).toBe(true);
+    }
+  }, 20_000);
+
   it('scans /overflow at mobile and desktop, capturing screenshot & measured width on mobile and passing on desktop', async () => {
     const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
     cleanups.push(fixture.close);

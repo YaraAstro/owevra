@@ -167,130 +167,73 @@ export async function runPrivacyAudit(
   const settleMs = input.journey.settleMs ?? 150;
   const pageOrigin = new URL(input.targetUrl).origin;
 
-  const session = await runApprovedBrowserSession(
-    {
-      browser: environment.browser,
-      viewport: environment.viewport,
-      run: async (page, context) => {
-        let currentPhase: ConsentPhaseSnapshot['phase'] = 'pre-consent';
-        const phaseRequests: Record<
-          ConsentPhaseSnapshot['phase'],
-          SanitizedDestinationMetadata[]
-        > = {
-          'pre-consent': [],
-          'post-reject': [],
-          'post-accept': [],
-        };
+  const phases: ConsentPhaseSnapshot[] = [];
+  for (const phase of ['pre-consent', 'post-reject', 'post-accept'] as const) {
+    const session = await runApprovedBrowserSession(
+      {
+        browser: environment.browser,
+        viewport: environment.viewport,
+        run: async (page, context) => {
+          const destinations: SanitizedDestinationMetadata[] = [];
+          page.on('request', (req) => {
+            const url = req.url();
+            let origin = 'invalid-url';
+            let pathname = '/';
+            try {
+              const parsed = new URL(url);
+              origin = parsed.origin;
+              pathname = parsed.pathname;
+            } catch {
+              // keep invalid-url
+            }
+            if (req.isNavigationRequest() && origin === pageOrigin) return;
+            const effectiveOrigin =
+              pathname.includes('analytics') || pathname.includes('tracking')
+                ? `${origin}${pathname}` : origin;
+            destinations.push(sanitizeDestinationMetadata(
+              url, req.resourceType(), classifyDestination(effectiveOrigin, phase, input.consentPolicy),
+            ));
+          });
 
-        page.on('request', (req) => {
-          const url = req.url();
-          let origin = 'invalid-url';
-          let pathname = '/';
-          try {
-            const parsed = new URL(url);
-            origin = parsed.origin;
-            pathname = parsed.pathname;
-          } catch {
-            // keep invalid-url
+          const response = await page.goto(input.targetUrl, {
+            waitUntil: 'commit', timeout: 15_000,
+          });
+          if (!response || response.status() >= 400) {
+            throw new Error(`Consent page did not return a successful response`);
           }
-          // Ignore document navigation itself for destination tracking; record API/XHR/beacon/script
-          if (req.isNavigationRequest() && origin === pageOrigin) {
-            return;
+          const control = phase === 'post-accept'
+            ? input.journey.acceptSelector : input.journey.rejectSelector;
+          await page.locator(control).waitFor({ state: 'visible', timeout: 10_000 });
+          if (phase !== 'pre-consent') {
+            await page.locator(control).click();
+            if (input.journey.triggerActionSelector) {
+              await page.locator(input.journey.triggerActionSelector).click();
+            }
           }
-          // For same-origin synthetic analytics endpoints, classify by policy or path
-          const effectiveOrigin =
-            pathname.includes('analytics') || pathname.includes('tracking')
-              ? `${origin}${pathname}`
-              : origin;
-          const classification = classifyDestination(
-            effectiveOrigin,
-            currentPhase,
-            input.consentPolicy,
-          );
-          phaseRequests[currentPhase].push(
-            sanitizeDestinationMetadata(url, req.resourceType(), classification),
-          );
-        });
-
-        const collectCookies = async (): Promise<
-          SanitizedCookieObservation[]
-        > => {
-          const rawCookies = await context.cookies();
-          return rawCookies.map((c) => ({
-            name: c.name,
-            domain: c.domain,
-            path: c.path,
-            httpOnly: c.httpOnly,
-            secure: c.secure,
-            sameSite: c.sameSite,
-            hasExpiry: c.expires > 0,
+          await page.waitForTimeout(settleMs);
+          const cookies: SanitizedCookieObservation[] = (await context.cookies()).map((cookie) => ({
+            name: cookie.name,
+            domain: cookie.domain,
+            path: cookie.path,
+            httpOnly: cookie.httpOnly,
+            secure: cookie.secure,
+            sameSite: cookie.sameSite,
+            hasExpiry: cookie.expires > 0,
           }));
-        };
-
-        // 1. Pre-consent
-        currentPhase = 'pre-consent';
-        const res = await page.goto(input.targetUrl, {
-          waitUntil: 'networkidle',
-          timeout: 15_000,
-        });
-        if (!res) {
-          throw new Error(`No response received for ${input.targetUrl}`);
-        }
-        await page.waitForTimeout(settleMs);
-        const preCookies = await collectCookies();
-
-        // 2. Reject consent
-        currentPhase = 'post-reject';
-        await page.locator(input.journey.rejectSelector).click();
-        if (input.journey.triggerActionSelector) {
-          await page.locator(input.journey.triggerActionSelector).click();
-        }
-        await page.waitForTimeout(settleMs);
-        const rejectCookies = await collectCookies();
-
-        // 3. Accept consent
-        currentPhase = 'post-accept';
-        await page.locator(input.journey.acceptSelector).click();
-        if (input.journey.triggerActionSelector) {
-          await page.locator(input.journey.triggerActionSelector).click();
-        }
-        await page.waitForTimeout(settleMs);
-        const acceptCookies = await collectCookies();
-
-        const phases: ConsentPhaseSnapshot[] = [
-          {
-            phase: 'pre-consent',
-            cookies: preCookies,
-            destinations: phaseRequests['pre-consent'],
-          },
-          {
-            phase: 'post-reject',
-            cookies: rejectCookies,
-            destinations: phaseRequests['post-reject'],
-          },
-          {
-            phase: 'post-accept',
-            cookies: acceptCookies,
-            destinations: phaseRequests['post-accept'],
-          },
-        ];
-        return phases;
+          return { phase, cookies, destinations };
+        },
       },
-    },
-    input.scope,
-    input.signal,
-  );
-
-  if (session.outcome !== 'completed') {
-    return buildPrivacyBlocked(
-      input.targetUrl,
-      environment,
-      session.outcome,
-      session.reason,
+      input.scope,
+      input.signal,
     );
+    if (session.outcome !== 'completed') {
+      return buildPrivacyBlocked(
+        input.targetUrl, environment, session.outcome,
+        `${phase}: ${session.reason}`,
+      );
+    }
+    phases.push(session.value);
   }
-
-  const phases = session.value;
   const evidence = await input.recordEvidence({
     kind: 'network-log',
     mime: 'application/json',
@@ -445,7 +388,25 @@ export async function runPrivacyAudit(
       )
     : [];
 
-  if (weakCookies.length === 0) {
+  if (!reqAttrs || Object.keys(reqAttrs).length === 0) {
+    const reason = 'Required cookie attributes were not supplied; observed attributes cannot be evaluated against a policy';
+    results.push({
+      ruleId: RULE_PRIVACY_COOKIE_ATTRIBUTES,
+      ruleVersion: PRIVACY_RULE_VERSION,
+      targetId: input.targetUrl,
+      outcome: 'not-tested',
+      evidenceIds: [evidence.id],
+      reason,
+    });
+    coverage.push({
+      targetId: input.targetUrl,
+      ruleId: RULE_PRIVACY_COOKIE_ATTRIBUTES,
+      environment,
+      planned: true,
+      outcome: 'not-tested',
+      reason,
+    });
+  } else if (weakCookies.length === 0) {
     results.push({
       ruleId: RULE_PRIVACY_COOKIE_ATTRIBUTES,
       ruleVersion: PRIVACY_RULE_VERSION,
@@ -501,6 +462,8 @@ export async function runPrivacyAudit(
     overallOutcome = 'failed';
   } else if (results.some((r) => r.outcome === 'manual-review')) {
     overallOutcome = 'manual-review';
+  } else if (results.some((r) => r.outcome === 'not-tested')) {
+    overallOutcome = 'not-tested';
   }
 
   return {

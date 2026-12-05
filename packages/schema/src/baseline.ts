@@ -97,6 +97,7 @@ export const VisualBaseline = z
     state: z.string().min(1),
     browser: BrowserName,
     browserVersion: z.string().min(1),
+    ruleVersion: z.string().min(1).default('1.0.0'),
     viewport: Viewport,
     scale: z.number().positive(),
     environment: Environment,

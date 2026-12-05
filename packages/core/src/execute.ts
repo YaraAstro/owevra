@@ -143,7 +143,10 @@ export async function executeAuditPlan(
   let hadAuditorSuccess = false;
 
   const executeSingleAuditor = async (auditor: Auditor): Promise<void> => {
-    if (runController.signal.aborted || context.budget.cancelled) {
+    if (
+      runController.signal.aborted ||
+      (context.budget.cancelled && !auditor.canAnalyzeAfterBudgetExhaustion)
+    ) {
       const planned = plan.plannedByAuditor.get(auditor.id) ?? [];
       for (const check of planned) {
         collectedResults.push({

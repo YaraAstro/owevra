@@ -63,6 +63,7 @@ export type CrawlPageOutcome =
       readonly statusCode: number;
       readonly finalUrl: string;
       readonly anchors: readonly string[];
+      readonly loadEventObserved?: boolean;
     }
   | {
       readonly kind: 'error';
@@ -88,6 +89,7 @@ export interface VisitedPageRecord {
 
 export interface DiscoverSiteOptions {
   readonly seedUrl: string;
+  readonly suppliedRoutes?: readonly string[];
   readonly policy: ScopePolicy | null | undefined;
   readonly budget: BudgetTracker;
   readonly maxDepth: number;
@@ -102,6 +104,8 @@ export interface DiscoverSiteOptions {
     signal?: AbortSignal,
   ) => Promise<string | null>;
   readonly maxSitemapBytes?: number;
+  /** Stop before opening another page when less time remains than this reserve. */
+  readonly minRemainingMs?: number;
   readonly signal?: AbortSignal;
 }
 
@@ -119,6 +123,7 @@ export async function discoverSite(
 ): Promise<DiscoverSiteResult> {
   const {
     seedUrl,
+    suppliedRoutes = [],
     policy,
     budget,
     maxDepth,
@@ -127,6 +132,7 @@ export async function discoverSite(
     includeSitemap = false,
     fetchSitemap,
     maxSitemapBytes = DEFAULT_MAX_SITEMAP_BYTES,
+    minRemainingMs = 0,
     signal,
   } = options;
 
@@ -140,11 +146,20 @@ export async function discoverSite(
   const visitedPages: VisitedPageRecord[] = [];
 
   frontier.enqueue(seedUrl, 0);
+  for (const route of suppliedRoutes) {
+    frontier.enqueue(route, 0, seedUrl);
+  }
 
   const drainQueue = async () => {
     while (frontier.size > 0) {
       if (signal?.aborted || budget.cancelled) {
         frontier.drainAsBudgetSkipped('Crawl stopped due to cancellation or budget');
+        break;
+      }
+      if (budget.remainingDurationMs < minRemainingMs) {
+        frontier.drainAsBudgetSkipped(
+          `Crawl stopped with ${budget.remainingDurationMs}ms remaining; ${minRemainingMs}ms is reserved for another page`,
+        );
         break;
       }
 
@@ -192,6 +207,9 @@ export async function discoverSite(
           disposition: isAuth ? 'auth-required' : 'tested',
           routePattern: item.routePattern,
           statusCode: outcome.statusCode,
+          ...(outcome.loadEventObserved === false
+            ? { reason: 'DOMContentLoaded observed; full load event timed out, so link discovery may be incomplete' }
+            : {}),
           ...(isAuth
             ? { reason: `HTTP ${outcome.statusCode} authentication/authorization required` }
             : {}),

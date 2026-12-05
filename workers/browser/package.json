@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@owerva/browser": "workspace:*",
+    "@owerva/config": "workspace:*",
     "@owerva/core": "workspace:*",
     "@owerva/schema": "workspace:*",
     "@owerva/scope": "workspace:*"

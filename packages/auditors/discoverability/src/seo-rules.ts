@@ -301,7 +301,14 @@ export function evaluateExtendedDiscoverability(
       });
       if (crossOriginLoc) {
         sitemapOutcome = 'failed';
-        sitemapActual = `Sitemap <loc> '${crossOriginLoc}' is invalid or cross-origin`;
+        let locationSummary = '[invalid URL]';
+        try {
+          const parsed = new URL(crossOriginLoc);
+          locationSummary = `${parsed.origin}${parsed.pathname}`;
+        } catch {
+          // Do not expose malformed raw sitemap values in findings.
+        }
+        sitemapActual = `Sitemap <loc> '${locationSummary}' is invalid or cross-origin`;
       } else {
         const normalizedLocs = new Set(locs.map((l) => new URL(l).pathname));
         const missingObserved = observedUrls.filter((u) => {
@@ -313,7 +320,8 @@ export function evaluateExtendedDiscoverability(
         });
         if (missingObserved.length > 0) {
           sitemapOutcome = 'failed';
-          sitemapActual = `Observed URL(s) missing from sitemap.xml: ${missingObserved[0]}`;
+          const missing = new URL(missingObserved[0]!);
+          sitemapActual = `Observed URL(s) missing from sitemap.xml: ${missing.origin}${missing.pathname}`;
         } else {
           sitemapOutcome = 'passed';
           sitemapActual = `Sitemap contains ${locs.length} consistent same-origin URL(s)`;
@@ -411,15 +419,15 @@ export function evaluateExtendedDiscoverability(
     for (let i = 0; i < signals.jsonLdScripts.length; i += 1) {
       const raw = signals.jsonLdScripts[i]!;
       try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (!parsed || typeof parsed !== 'object' || !parsed['@type']) {
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') {
           ldOutcome = 'failed';
-          ldActual = `JSON-LD block #${i + 1} is missing '@type'`;
+          ldActual = `JSON-LD block #${i + 1} must be an object or array`;
           break;
         }
-      } catch (err) {
+      } catch {
         ldOutcome = 'failed';
-        ldActual = `Invalid JSON-LD syntax in block #${i + 1}: ${err instanceof Error ? err.message : String(err)}`;
+        ldActual = `Invalid JSON-LD syntax in block #${i + 1}`;
         break;
       }
     }
@@ -433,9 +441,9 @@ export function evaluateExtendedDiscoverability(
     evidenceIds,
     planned,
     outcome: ldOutcome,
-    expected: 'Syntactically valid JSON-LD with @type',
+    expected: 'Syntactically valid JSON-LD object or array',
     actual: ldActual,
-    remediation: 'Fix JSON-LD syntax errors and ensure @type is declared.',
+    remediation: 'Fix JSON-LD syntax errors and use an object or array at the top level.',
   });
   results.push(ldOut.result);
   coverage.push(ldOut.coverage);

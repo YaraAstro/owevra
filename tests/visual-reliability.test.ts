@@ -60,6 +60,18 @@ function makeScope(origin: string, mode: 'fixture' | 'staging' = 'fixture') {
 }
 
 describe('visual baselines and pixel comparison (@owerva/auditor-visual)', () => {
+  it('refuses a blank page as a visual baseline candidate', async () => {
+    const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
+    cleanups.push(fixture.close);
+    const capture = await captureDeterministicScreenshot({
+      targetUrl: `${fixture.origin}/visual-blank`,
+      scope: makeScope(fixture.origin),
+      contentReadyTimeoutMs: 500,
+    });
+    expect(capture.outcome).toBe('scanner-error');
+    if (capture.outcome !== 'completed') expect(capture.reason).toContain('waitForFunction');
+  }, 20_000);
+
   it('never auto-promotes latest screenshot to baseline and tracks approval/rejection audit history', async () => {
     const dir = await makeTempDir();
     const store = new EvidenceStore({ runId: 'run-pending', runRoot: dir });
@@ -364,13 +376,16 @@ describe('visual baselines and pixel comparison (@owerva/auditor-visual)', () =>
 
     const regRun = await runVisualComparison({
       runId: 'run-card-2',
-      targetUrl: `${fixture.origin}/visual-regression`,
+      targetUrl: `${fixture.origin}/visual-clean`,
       scenario: 'checkout-card',
       state: 'default',
       scope,
       baseline,
       baselineBuffer: cleanCap.buffer,
       viewport: { width: 800, height: 600 },
+      preparePage: async (page) => {
+        await page.addStyleTag({ content: '.btn{margin-top:24px!important;background:#b91c1c!important}' });
+      },
       recordEvidence: (ev) => store.put(ev),
     });
 
@@ -441,13 +456,16 @@ describe('visual baselines and pixel comparison (@owerva/auditor-visual)', () =>
 
     const postApproval = await runVisualComparison({
       runId: 'run-card-3',
-      targetUrl: `${fixture.origin}/visual-regression`,
+      targetUrl: `${fixture.origin}/visual-clean`,
       scenario: 'checkout-card',
       state: 'default',
       scope,
       baseline: newBaseline,
       baselineBuffer: regRun.actualCapture!.buffer,
       viewport: { width: 800, height: 600 },
+      preparePage: async (page) => {
+        await page.addStyleTag({ content: '.btn{margin-top:24px!important;background:#b91c1c!important}' });
+      },
       recordEvidence: (ev) => store.put(ev),
     });
     expect(postApproval.outcome).toBe('passed');

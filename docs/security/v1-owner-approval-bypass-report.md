@@ -21,7 +21,7 @@
 - The temporary owner decision must be current at evaluation time, approve the requested mode, and approve external egress when the run needs it. A missing, expired, malformed, or rejected decision does not open the gate.
 - High-impact requests still require `deeperScanningEnabled: true`. Staging execution still requires a scope policy with `allowNonFixtureModes: true`; neither flag is turned on by the owner decision.
 - Authenticated checks still need approved test-account references and the credential broker. The ELANDRO and POBEMA matrices still require owner-supplied staging fixtures and test credentials. Synthetic writes still require their existing marking and cleanup checks.
-- The full CLI `scan` command remains fixture-only. Its separate `scan-hosted` command performs a bounded, unauthenticated HTTPS `HEAD` check only. Browser and scanner containment remain separate work; this change does not verify that containment or make a full live-site scan available through the CLI.
+- The full CLI `scan` command remains fixture-only. Its separate `scan-hosted` command performs a bounded, unauthenticated HTTPS `HEAD` check or optional static HTML link crawl. Browser and scanner containment remain separate work; this change does not verify that containment or make a full live-site scan available through the CLI.
 
 ## How to use the exception
 

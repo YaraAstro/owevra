@@ -10,6 +10,7 @@ export interface ComparableCaptureSettings {
   readonly scenario: string;
   readonly state: string;
   readonly browser: BrowserName;
+  readonly browserVersion?: string;
   readonly viewport: Viewport;
   readonly scale: number;
   readonly locale: string;
@@ -51,8 +52,15 @@ export function checkComparableSettings(
 ): string[] {
   const reasons: string[] = [];
 
+  if (baseline.target !== actual.target) {
+    reasons.push(`Target mismatch (${baseline.target} vs ${actual.target})`);
+  }
+
   if (baseline.browser !== actual.browser) {
     reasons.push(`Browser mismatch (${baseline.browser} vs ${actual.browser})`);
+  }
+  if (baseline.browserVersion && actual.browserVersion && baseline.browserVersion !== actual.browserVersion) {
+    reasons.push(`Browser version mismatch (${baseline.browserVersion} vs ${actual.browserVersion})`);
   }
   if (
     baseline.viewport.width !== actual.viewport.width ||

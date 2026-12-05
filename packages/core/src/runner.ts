@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { openApprovedPage, type BrowserLauncher } from "@owerva/browser";
+import { openApprovedPage, type BrowserLauncher, type BrokerFetch } from "@owerva/browser";
 import { saveConfigSnapshot, type ResolvedConfig } from "@owerva/config";
 import { EvidenceStore } from "@owerva/evidence";
 import {
@@ -13,6 +14,7 @@ import {
   type ApprovalSnapshot,
   type PlannedMatrix,
   type RunStage,
+  type VisualBaseline,
 } from "@owerva/schema";
 import {
   BudgetTracker,
@@ -30,6 +32,7 @@ import {
   type AuditorContext,
   type RecordEvidenceInput,
 } from "./auditor.js";
+import { brokerScopedFetch } from "./broker-fetch.js";
 import { executeAuditPlan } from "./execute.js";
 import { computeExitCode, type ExitCode } from "./exit-codes.js";
 import { ConfigValidationError, TOOL_VERSION } from "./meta.js";
@@ -65,6 +68,8 @@ export interface RunAuditOptions {
   readonly secretProvider?: SecretProvider;
   readonly resolver?: DnsResolver;
   readonly transport?: PinnedTransport;
+  readonly brokerFetch?: BrokerFetch;
+  readonly visualBaseline?: { readonly metadata: VisualBaseline; readonly image: Buffer };
   readonly browserLauncher?: BrowserLauncher;
   readonly onEvent?: (event: RunEvent) => void;
 }
@@ -110,10 +115,19 @@ export async function runAudit(
     scopePolicyOptions,
     resolver,
     transport,
+    brokerFetch,
     browserLauncher,
     onEvent,
   } = options;
   const config = resolvedConfig.config;
+
+  if (options.visualBaseline) {
+    if (options.visualBaseline.metadata.approval.status !== 'approved' ||
+        options.visualBaseline.metadata.autoPromoted !== false ||
+        createHash('sha256').update(options.visualBaseline.image).digest('hex') !== options.visualBaseline.metadata.captureHash) {
+      throw new ConfigValidationError('Visual baseline must be explicitly approved and match its image hash');
+    }
+  }
 
   // Step 1: Validate scope, approval, secret boundaries, and deadline before scheduling anything
   assertNoPayloadSecrets(config, "config");
@@ -335,16 +349,41 @@ export async function runAudit(
       policy,
       budget,
       observations: { pages: [] },
+      browserSessionScope: {
+        policy,
+        budget,
+        ...(resolver ? { resolver } : {}),
+        ...(transport ? { transport } : {}),
+        ...(brokerFetch ? { brokerFetch } : {}),
+        ...(browserLauncher ? { browserLauncher } : {}),
+      },
+      ...(options.visualBaseline ? { visualBaseline: options.visualBaseline } : {}),
       fetch: (url, fetchOpts) =>
-        constrainedFetch(url, {
+        brokerFetch
+          ? brokerScopedFetch({
+              targetUrl: url,
+              policy,
+              budget,
+              brokerFetch,
+              ...(fetchOpts?.category ? { category: fetchOpts.category } : {}),
+              ...(fetchOpts?.method ? { method: fetchOpts.method } : {}),
+              ...(fetchOpts?.headers ? { headers: fetchOpts.headers } : {}),
+              ...(fetchOpts?.maxResponseBytes !== undefined
+                ? { maxResponseBytes: fetchOpts.maxResponseBytes }
+                : {}),
+            })
+          : constrainedFetch(url, {
           policy,
           budget,
           ...(fetchOpts?.category ? { category: fetchOpts.category } : {}),
           ...(fetchOpts?.method ? { method: fetchOpts.method } : {}),
           ...(fetchOpts?.headers ? { headers: fetchOpts.headers } : {}),
+          ...(fetchOpts?.maxResponseBytes !== undefined
+            ? { maxResponseBytes: fetchOpts.maxResponseBytes }
+            : {}),
           ...(resolver ? { resolver } : {}),
           ...(transport ? { transport } : {}),
-        }),
+          }),
       openPage: (target, pageSignal) =>
         openApprovedPage(
           target,
@@ -352,6 +391,8 @@ export async function runAudit(
             policy,
             budget,
             ...(resolver ? { resolver } : {}),
+            ...(transport ? { transport } : {}),
+            ...(brokerFetch ? { brokerFetch } : {}),
             ...(browserLauncher ? { browserLauncher } : {}),
           },
           pageSignal,
@@ -430,6 +471,7 @@ export async function runAudit(
       ...(concurrency !== undefined ? { concurrency } : {}),
       emitEvent,
     });
+    await emitEvent("audit", `Budget usage: ${JSON.stringify(budget.snapshot())}`);
 
     // Step 5: Transition to analyzing and finalize artifacts atomically
     runState = "analyzing";

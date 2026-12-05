@@ -10,7 +10,9 @@ import { getChromiumExecutablePath } from '@owerva/browser';
 import {
   COMPAT_RULES,
   COMPAT_RULE_VERSION,
+  COMPAT_RULE_WEB_FEATURES,
   evaluateCompatibility,
+  evaluateWebFeaturesAdvisory,
 } from '@owerva/auditor-compatibility';
 import {
   DISC_RULE_VERSION,
@@ -36,6 +38,13 @@ import {
   evaluateSecurityHeaders,
   evaluateTransportSecurity,
 } from '@owerva/auditor-security';
+import {
+  captureDeterministicScreenshot,
+  createPendingBaseline,
+  runVisualComparison,
+  VISUAL_RULE_ID,
+  VISUAL_RULE_VERSION,
+} from '@owerva/auditor-visual';
 import type {
   CoverageEntry,
   Environment,
@@ -55,6 +64,99 @@ function defaultEnvironments(context: AuditorContext): Environment[] {
   return envs.length > 0
     ? envs
     : [{ browser: 'chromium', viewport: { width: 375, height: 812 } }];
+}
+
+export function createVisualAuditor(): Auditor {
+  return {
+    id: 'visual',
+    version: VISUAL_RULE_VERSION,
+    plan(context): PlannedCheck[] {
+      return [{
+        ruleId: VISUAL_RULE_ID,
+        ruleVersion: VISUAL_RULE_VERSION,
+        targetId: context.targetUrl,
+        environment: defaultEnvironments(context)[0]!,
+      }];
+    },
+    async run(context, signal) {
+      const env = defaultEnvironments(context)[0]!;
+      const scope = context.browserSessionScope ?? { policy: context.policy, budget: context.budget };
+      const artifacts: Evidence[] = [];
+      const recordEvidence = async (input: Parameters<AuditorContext['recordEvidence']>[0]) => {
+        const evidence = await context.recordEvidence(input);
+        artifacts.push(evidence);
+        return evidence;
+      };
+      if (context.visualBaseline) {
+        const compared = await runVisualComparison({
+          runId: context.runId,
+          targetUrl: context.targetUrl,
+          scope,
+          baseline: context.visualBaseline.metadata,
+          baselineBuffer: context.visualBaseline.image,
+          browser: env.browser,
+          viewport: env.viewport,
+          recordEvidence,
+          signal,
+        });
+        return {
+          runId: context.runId,
+          results: [...compared.results],
+          findings: [...compared.findings],
+          coverage: [...compared.coverage],
+          artifacts,
+        };
+      }
+
+      const capture = await captureDeterministicScreenshot({
+        targetUrl: context.targetUrl,
+        scope,
+        browser: env.browser,
+        viewport: env.viewport,
+        signal,
+      });
+      if (capture.outcome !== 'completed') {
+        return {
+          runId: context.runId,
+          results: [{ ruleId: VISUAL_RULE_ID, ruleVersion: VISUAL_RULE_VERSION, targetId: context.targetUrl, outcome: capture.outcome, evidenceIds: [], reason: capture.reason }],
+          findings: [],
+          coverage: [{ targetId: context.targetUrl, ruleId: VISUAL_RULE_ID, environment: env, planned: true, outcome: capture.outcome, reason: capture.reason }],
+          artifacts,
+        };
+      }
+      const screenshot = await recordEvidence({
+        kind: 'screenshot', mime: 'image/png', content: capture.buffer,
+        source: '@owerva/auditor-visual', sourceVersion: VISUAL_RULE_VERSION,
+        hint: 'visual-candidate',
+      });
+      const pending = createPendingBaseline({
+        baselineId: `candidate-${context.runId}`,
+        approvedRunId: context.runId,
+        target: context.targetUrl,
+        scenario: 'default', state: 'default',
+        browser: env.browser,
+        browserVersion: capture.browserVersion,
+        ruleVersion: VISUAL_RULE_VERSION,
+        viewport: env.viewport,
+        captureBuffer: capture.buffer,
+        evidenceId: screenshot.id,
+        relativeKey: screenshot.relativeKey,
+      });
+      const metadata = await recordEvidence({
+        kind: 'metrics', mime: 'application/json', content: JSON.stringify(pending, null, 2),
+        source: '@owerva/auditor-visual', sourceVersion: VISUAL_RULE_VERSION,
+        hint: 'visual-candidate-metadata',
+      });
+      const reason = 'Visual candidate captured; comparison awaits separate baseline approval';
+      return {
+        runId: context.runId,
+        results: [{ ruleId: VISUAL_RULE_ID, ruleVersion: VISUAL_RULE_VERSION, targetId: context.targetUrl, outcome: 'not-tested', evidenceIds: [screenshot.id, metadata.id], reason }],
+        findings: [],
+        coverage: [{ targetId: context.targetUrl, ruleId: VISUAL_RULE_ID, environment: env, planned: true, outcome: 'not-tested', reason }],
+        artifacts,
+      };
+    },
+  };
 }
 
 export function createResponsiveAuditor(): Auditor {
@@ -122,6 +224,7 @@ export function createResponsiveAuditor(): Auditor {
             const shotPage = await context.openPage(
               {
                 url: page.finalUrl,
+                browser: page.environment.browser,
                 viewport: page.environment.viewport,
                 captureScreenshot: true,
               },
@@ -132,8 +235,19 @@ export function createResponsiveAuditor(): Auditor {
               : undefined;
           },
         });
-        results.push(evalOut.result);
-        coverage.push(evalOut.coverage);
+        const incomplete = page.snapshot.loadEventObserved === false;
+        const incompleteReason =
+          'Full load event was not observed; final responsive layout may differ';
+        results.push(
+          incomplete && evalOut.result.outcome === 'passed'
+            ? { ...evalOut.result, outcome: 'not-tested', reason: incompleteReason }
+            : evalOut.result,
+        );
+        coverage.push(
+          incomplete && evalOut.coverage.outcome === 'passed'
+            ? { ...evalOut.coverage, outcome: 'not-tested', reason: incompleteReason }
+            : evalOut.coverage,
+        );
         findings.push(...evalOut.findings);
         artifacts.push(...evalOut.artifacts);
       }
@@ -323,11 +437,25 @@ export function createDiscoverabilityAuditor(): Auditor {
         planned: true,
       });
 
+      const incomplete = primaryPage.snapshot.loadEventObserved === false;
+      const incompleteReason =
+        'Full load event was not observed; page metadata or discovered links may be incomplete';
+      const results = [...titleOut.results, ...linksOut.results].map((result) =>
+        incomplete && result.outcome === 'passed'
+          ? { ...result, outcome: 'not-tested' as const, reason: incompleteReason }
+          : result,
+      );
+      const coverage = [...titleOut.coverage, ...linksOut.coverage].map((entry) =>
+        incomplete && entry.outcome === 'passed'
+          ? { ...entry, outcome: 'not-tested' as const, reason: incompleteReason }
+          : entry,
+      );
+
       return {
         runId: context.runId,
-        results: [...titleOut.results, ...linksOut.results],
+        results,
         findings: [...titleOut.findings, ...linksOut.findings],
-        coverage: [...titleOut.coverage, ...linksOut.coverage],
+        coverage,
         artifacts: [],
       };
     },
@@ -359,10 +487,11 @@ export function createAccessibilityAuditor(): Auditor {
         runId: context.runId,
         targetUrl: context.targetUrl,
         environment: env,
-        scope: {
+        scope: context.browserSessionScope ?? {
           policy: context.policy,
           budget: context.budget,
         },
+        timeoutMs: Math.min(30_000, Math.max(1, context.budget.remainingDurationMs - 5_000)),
         captureScreenshot: context.config.evidence.screenshots === 'always',
         recordEvidence: async (evInput) => {
           const ev = await context.recordEvidence(evInput);
@@ -444,6 +573,9 @@ export function createPerformanceAuditor(): Auditor {
         environment: env,
         policy: context.policy,
         budget: context.budget,
+        ...(context.browserSessionScope?.brokerFetch
+          ? { brokerFetch: context.browserSessionScope.brokerFetch }
+          : {}),
         chromePath: getChromiumExecutablePath(),
         recordEvidence: async (evInput) => {
           const ev = await context.recordEvidence(evInput);
@@ -492,6 +624,7 @@ export function createCompatibilityAuditor(): Auditor {
   return {
     id: 'compatibility',
     version: COMPAT_RULE_VERSION,
+    canAnalyzeAfterBudgetExhaustion: true,
 
     plan(context): PlannedCheck[] {
       const checks: PlannedCheck[] = [];
@@ -504,6 +637,14 @@ export function createCompatibilityAuditor(): Auditor {
             environment: env,
           });
         }
+      }
+      if (context.config.webFeaturesPolicy) {
+        checks.push({
+          ruleId: COMPAT_RULE_WEB_FEATURES,
+          ruleVersion: COMPAT_RULE_VERSION,
+          targetId: context.targetUrl,
+          environment: defaultEnvironments(context)[0]!,
+        });
       }
       return checks;
     },
@@ -530,11 +671,53 @@ export function createCompatibilityAuditor(): Auditor {
         planned: true,
       });
 
+      const webPolicy = context.config.webFeaturesPolicy;
+      const webFeaturesOut = webPolicy
+        ? await evaluateWebFeaturesAdvisory({
+            runId: context.runId,
+            targetId: context.targetUrl,
+            observedFeatures: webPolicy.declaredFeatureIds.map((featureId) => ({
+              featureId,
+              source: 'declared' as const,
+              detail: 'Declared in scan configuration; usage not independently verified',
+            })),
+            targetPolicy: {
+              browsers: webPolicy.targetBrowsers,
+              ...(webPolicy.minVersions ? { minVersions: webPolicy.minVersions } : {}),
+              ...(webPolicy.requireBaseline !== undefined ? { requireBaseline: webPolicy.requireBaseline } : {}),
+            },
+            observations,
+            recordEvidence: async (evInput) => {
+              const ev = await context.recordEvidence(evInput);
+              collectedArtifacts.push(ev);
+              return ev;
+            },
+            planned: true,
+          })
+        : null;
+      const webFeatureReason = 'No declared web feature IDs and target-browser policy were supplied';
+      const webFeatureResult: TestResult = {
+        ruleId: COMPAT_RULE_WEB_FEATURES,
+        ruleVersion: COMPAT_RULE_VERSION,
+        targetId: context.targetUrl,
+        outcome: 'not-tested',
+        evidenceIds: [],
+        reason: webFeatureReason,
+      };
+      const webFeatureCoverage: CoverageEntry = {
+        targetId: context.targetUrl,
+        ruleId: COMPAT_RULE_WEB_FEATURES,
+        environment: defaultEnvironments(context)[0]!,
+        planned: false,
+        outcome: 'not-tested',
+        reason: webFeatureReason,
+      };
+
       return {
         runId: context.runId,
-        results: [...out.results],
-        findings: [...out.findings],
-        coverage: [...out.coverage],
+        results: [...out.results, ...(webFeaturesOut?.results ?? [webFeatureResult])],
+        findings: [...out.findings, ...(webFeaturesOut?.findings ?? [])],
+        coverage: [...out.coverage, ...(webFeaturesOut?.coverage ?? [webFeatureCoverage])],
         artifacts: collectedArtifacts,
       };
     },

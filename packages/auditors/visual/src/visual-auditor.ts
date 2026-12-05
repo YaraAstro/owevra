@@ -3,6 +3,7 @@ import {
   DEFAULT_MATRIX_LOCALE,
   DEFAULT_MATRIX_SCALE,
   DEFAULT_MATRIX_TIMEZONE,
+  LIVE_CLOCK_SETTINGS,
   runApprovedBrowserSession,
   type BrowserSessionScope,
   type PlaywrightPage,
@@ -67,6 +68,7 @@ export interface CaptureDeterministicScreenshotInput {
   readonly timezoneId?: string;
   readonly fixedTime?: string;
   readonly fullPage?: boolean;
+  readonly contentReadyTimeoutMs?: number;
   readonly maskSelectors?: readonly string[];
   readonly preparePage?: (page: PlaywrightPage) => Promise<void>;
   readonly signal?: AbortSignal;
@@ -105,25 +107,46 @@ export async function captureDeterministicScreenshot(
       deviceScaleFactor: scale,
       locale,
       timezoneId,
-      clockSettings: {
-        deterministic: true,
-        ...(fixedTime ? { fixedTime } : {}),
-      },
+      clockSettings: LIVE_CLOCK_SETTINGS,
       run: async (page, context) => {
         const response = await page.goto(input.targetUrl, {
-          waitUntil: 'load',
+          waitUntil: 'commit',
           timeout: 15_000,
         });
         if (!response) {
           throw new Error(`No response received for ${input.targetUrl}`);
         }
+        if (response.status() < 200 || response.status() >= 400) {
+          throw new Error(`Visual capture received HTTP ${response.status()} for ${input.targetUrl}`);
+        }
+        await page.locator('body').waitFor({ state: 'attached', timeout: 10_000 });
+        await page.waitForFunction(() => {
+          const text = document.body?.innerText.trim() ?? '';
+          if (text.length < 20) return false;
+          return Array.from(document.images)
+            .filter((img) => {
+              const box = img.getBoundingClientRect();
+              return box.width > 0 && box.height > 0 && box.top < innerHeight && box.bottom > 0;
+            })
+            .every((img) => img.complete && img.naturalWidth > 0);
+        }, undefined, { timeout: input.contentReadyTimeoutMs ?? 10_000 });
+
+        if (fixedTime && typeof context.clock?.install === 'function') {
+          await context.clock.install({ time: new Date(fixedTime) });
+        }
 
         await page.addStyleTag({ content: DETERMINISTIC_CSS });
-        await page.evaluate(async () => {
-          if (document.fonts && typeof document.fonts.ready?.then === 'function') {
-            await document.fonts.ready;
-          }
-        });
+        const fontsReady = await Promise.race([
+          page.evaluate(async () => {
+            if (document.fonts && typeof document.fonts.ready?.then === 'function') {
+              await document.fonts.ready;
+            }
+          }).then(() => true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+        ]);
+        if (!fontsReady) {
+          throw new Error('Visual capture stopped because fonts did not become ready within 5 seconds');
+        }
 
         if (input.preparePage) {
           await input.preparePage(page);
@@ -177,6 +200,7 @@ export async function captureDeterministicScreenshot(
       scenario,
       state,
       browser,
+      browserVersion: session.value.browserVersion,
       viewport,
       scale,
       locale,
@@ -275,7 +299,8 @@ export async function runVisualComparison(
   const state = input.state ?? 'default';
   const env: Environment = { browser, viewport };
 
-  if (!isApprovedBaseline(input.baseline) || !input.baselineBuffer) {
+  if (!isApprovedBaseline(input.baseline) || !input.baselineBuffer || input.baseline?.ruleVersion !== VISUAL_RULE_VERSION ||
+      (input.baselineBuffer && input.baseline && computeCaptureHash(input.baselineBuffer) !== input.baseline.captureHash)) {
     const reason =
       'No approved visual baseline available; latest screenshot is never auto-promoted to baseline';
     return {
@@ -423,6 +448,7 @@ export async function runVisualComparison(
       scenario: baseline.scenario,
       state: baseline.state,
       browser: baseline.browser,
+      browserVersion: baseline.browserVersion,
       viewport: baseline.viewport,
       scale: baseline.scale,
       locale: baseline.locale,

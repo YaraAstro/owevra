@@ -212,6 +212,12 @@ importers:
 
   apps/cli:
     dependencies:
+      '@owerva/adapter-zap':
+        specifier: workspace:*
+        version: link:../../packages/adapters/zap
+      '@owerva/auditor-visual':
+        specifier: workspace:*
+        version: link:../../packages/auditors/visual
       '@owerva/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -230,6 +236,9 @@ importers:
       '@owerva/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@owerva/scope':
+        specifier: workspace:*
+        version: link:../../packages/scope
       commander:
         specifier: 15.1.0
         version: 15.1.0
@@ -257,6 +266,9 @@ importers:
 
   packages/adapters/lighthouse:
     dependencies:
+      '@owerva/browser':
+        specifier: workspace:*
+        version: link:../../browser
       '@owerva/schema':
         specifier: workspace:*
         version: link:../../schema
@@ -441,12 +453,21 @@ importers:
       '@owerva/auditor-discoverability':
         specifier: workspace:*
         version: link:../auditors/discoverability
+      '@owerva/auditor-experience':
+        specifier: workspace:*
+        version: link:../auditors/experience
+      '@owerva/auditor-privacy':
+        specifier: workspace:*
+        version: link:../auditors/privacy
       '@owerva/auditor-responsive':
         specifier: workspace:*
         version: link:../auditors/responsive
       '@owerva/auditor-security':
         specifier: workspace:*
         version: link:../auditors/security
+      '@owerva/auditor-visual':
+        specifier: workspace:*
+        version: link:../auditors/visual
       '@owerva/browser':
         specifier: workspace:*
         version: link:../browser
@@ -528,9 +549,21 @@ importers:
       '@owerva/browser':
         specifier: workspace:*
         version: link:../../packages/browser
+      '@owerva/config':
+        specifier: workspace:*
+        version: link:../../packages/config
       '@owerva/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@owerva/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@owerva/scope':
+        specifier: workspace:*
+        version: link:../../packages/scope
+
+  workers/egress-broker:
+    dependencies:
       '@owerva/schema':
         specifier: workspace:*
         version: link:../../packages/schema

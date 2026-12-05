@@ -30,7 +30,7 @@ function makeBudgetConfig(overrides: Record<string, number> = {}) {
 }
 
 describe('budget enforcement and cancellation', () => {
-  it('enforces page and depth budgets and cancels on exhaustion', () => {
+  it('enforces page and depth budgets without cancelling later evidence analysis', () => {
     const config = makeBudgetConfig({ maxPages: 2, maxDepth: 1 });
     const budget = new BudgetTracker(config.scope);
 
@@ -40,10 +40,10 @@ describe('budget enforcement and cancellation', () => {
     expect(tooDeep.allowed).toBe(false);
 
     expect(budget.reservePage(1).allowed).toBe(true);
-    // 3rd page exceeds maxPages: 2 and cancels
+    // 3rd page exceeds maxPages: 2, but only page discovery stops.
     const overPages = budget.reservePage(0);
     expect(overPages.allowed).toBe(false);
-    expect(budget.cancelled).toBe(true);
+    expect(budget.cancelled).toBe(false);
   });
 
   it('counts redirect, retry, and subresource requests against maxRequests', async () => {

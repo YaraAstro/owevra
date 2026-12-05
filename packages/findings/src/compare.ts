@@ -308,6 +308,20 @@ export function compareRuns(input: CompareRunsInput): ComparisonReport {
       continue;
     }
 
+    if (incomparabilityReasons.length > 0) {
+      counts.incomparable += 1;
+      items.push({
+        fingerprint: fp,
+        category: 'incomparable',
+        ruleId: latestFinding.ruleId,
+        targetId: latestFinding.targetId,
+        ...(baseFinding ? { baseline: baseFinding } : {}),
+        latest: latestFinding,
+        reason: `Run settings or state differ: ${incomparabilityReasons.join('; ')}`,
+      });
+      continue;
+    }
+
     if (!baseFinding) {
       counts.new += 1;
       items.push({

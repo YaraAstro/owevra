@@ -16,8 +16,8 @@ export interface PinnedExternalTool {
 export const PINNED_ZAP_TOOL: PinnedExternalTool = Object.freeze({
   id: "zap",
   name: "OWASP ZAP (Automation Framework)",
-  version: "2.16.1",
-  containerImage: "ghcr.io/zaproxy/zaproxy:2.16.1",
+  version: "2.17.1",
+  containerImage: "ghcr.io/zaproxy/zaproxy:2.17.1",
   license: "Apache-2.0",
   attributionRequired: false,
   upstreamUrl: "https://github.com/zaproxy/zaproxy",

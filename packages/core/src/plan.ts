@@ -1,5 +1,6 @@
 import {
   buildBrowserMatrix,
+  LIVE_CLOCK_SETTINGS,
   type BrowserMatrixPlan,
   type MatrixRuleSpec,
 } from '@owerva/browser';
@@ -17,17 +18,27 @@ import {
   createPerformanceAuditor,
   createResponsiveAuditor,
   createSecurityAuditor,
+  createVisualAuditor,
 } from './native-auditors.js';
 import { createNavigationAuditor } from './navigation-auditor.js';
+import { createExperienceAuditor } from './experience-auditor.js';
+import { createTechnicalSeoAuditor } from './technical-seo-auditor.js';
+import { createPrivacyAuditor } from './privacy-auditor.js';
+import { createExtendedResponsiveAuditor } from './extended-responsive-auditor.js';
 
 export const AUDITOR_ALLOWLIST: Readonly<Record<string, () => Auditor>> = {
   navigation: createNavigationAuditor,
   responsive: createResponsiveAuditor,
+  'responsive-extended': createExtendedResponsiveAuditor,
   security: createSecurityAuditor,
   discoverability: createDiscoverabilityAuditor,
+  'technical-seo': createTechnicalSeoAuditor,
+  privacy: createPrivacyAuditor,
   compatibility: createCompatibilityAuditor,
   accessibility: createAccessibilityAuditor,
   performance: createPerformanceAuditor,
+  experience: createExperienceAuditor,
+  visual: createVisualAuditor,
 };
 
 export function selectAllowedAuditors(requested: readonly string[]): Auditor[] {
@@ -86,6 +97,9 @@ export async function createAuditPlan(input: {
     viewports: config.viewports,
     targets: [targetUrl],
     rules: Array.from(ruleSpecsById.values()),
+    ...(config.scope.mode === 'fixture'
+      ? {}
+      : { clockSettings: LIVE_CLOCK_SETTINGS }),
   });
 
   const totalChecks = Array.from(plannedByAuditor.values()).reduce(
@@ -112,11 +126,11 @@ export async function createAuditPlan(input: {
     if (!registeredIds.has(requestedAuditor)) {
       unimplementedCoverage.push({
         targetId: targetUrl,
-        ruleId: `${requestedAuditor}.unimplemented`,
+        ruleId: `${requestedAuditor}.not-enabled`,
         environment: defaultEnv,
         planned: false,
         outcome: 'not-tested',
-        reason: `Auditor '${requestedAuditor}' is not implemented yet`,
+        reason: `Auditor '${requestedAuditor}' was not enabled in this run`,
       });
     }
   }

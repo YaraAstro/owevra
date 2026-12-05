@@ -3,6 +3,12 @@ import { pathToFileURL } from 'node:url';
 
 const STATIC_PAGES = {
   '/good': '<h1>Good page</h1><label for="name">Name</label><input id="name">',
+  '/crawl-runtime-error':
+    '<h1>Crawl error fixture</h1><a href="/good">Next page</a>' +
+    '<script>console.error("fixture runtime failure")</script>',
+  '/journey-error':
+    '<h1>Interaction error fixture</h1>' +
+    '<button type="button" onclick="console.error(\'interaction console failure\');setTimeout(()=>{throw new TypeError(\'interaction page failure\')},0)">Trigger error</button>',
   '/overflow': '<h1>Overflow</h1><div style="width:1200px">Too wide</div>',
   '/missing-label': '<h1>Form</h1><input type="text">',
   '/broken-link': '<h1>Links</h1><a href="/missing">Missing</a>',
@@ -100,6 +106,7 @@ const STATIC_PAGES = {
     '  }' +
     '});' +
     '</script>',
+  '/visual-blank': '<main></main>',
   '/visual-clean':
     '<style>' +
     'body{margin:0;padding:24px;font-family:Arial,Helvetica,sans-serif;background:#ffffff;color:#111827;}' +
@@ -218,7 +225,7 @@ const STATIC_PAGES = {
     '<header id="sticky-hdr">Header</header><main><button id="target-btn" type="button">Submit</button></main>',
   '/resp-cls-bad':
     '<main><button id="main-cta" type="button" style="margin-top:16px;">CTA</button></main>' +
-    '<script>setTimeout(() => { const b = document.createElement("div"); b.style.height = "120px"; b.textContent = "Late banner"; document.querySelector("main").prepend(b); }, 40);</script>',
+    '<script>window.owervaTriggerLayoutShift = () => { const b = document.createElement("div"); b.style.height = "120px"; b.textContent = "Late banner"; document.querySelector("main").prepend(b); };</script>',
   '/resp-cls-good':
     '<main><div style="min-height:120px;">Reserved slot</div><button id="main-cta" type="button" style="margin-top:16px;">CTA</button></main>',
   '/carousel-good':

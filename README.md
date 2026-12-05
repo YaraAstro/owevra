@@ -62,6 +62,15 @@ node apps/cli/dist/index.js scan-hosted https://your-site.vercel.app/ --authoriz
 
 This sends one `HEAD` request to the named origin and follows at most two same-origin redirects. It reports the HTTP status and selected security/response headers. It does not render pages, crawl links, run accessibility or visual checks, or perform active security testing. Private and loopback DNS answers are rejected. The full `scan` command remains fixture-only until browser egress containment is implemented and verified.
 
+For a bounded **static HTML** link crawl of the same public origin, add `--crawl` (up to five pages by default, or `--max-pages 1` through `10`):
+
+```powershell
+node apps/cli/dist/index.js scan-hosted https://your-site.vercel.app/ --authorized --crawl --max-pages 5
+```
+
+This uses the DNS-pinned HTTP transport and does not execute JavaScript, render pages, run the full auditor set, or perform active security tests.
+Add `--sitemap` to fetch the same-origin `/sitemap.xml` after HTML links, within the same request, page, time, and byte budgets. Sitemap entries outside the approved origin are excluded.
+
 Other CLI subcommands:
 
 - `owerva doctor` — check runtime environment and browser availability

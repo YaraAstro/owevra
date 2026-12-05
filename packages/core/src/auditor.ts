@@ -2,6 +2,7 @@ import type {
   ApprovedPageTarget,
   OpenApprovedPageResult,
   PageSnapshot,
+  BrowserSessionScope,
 } from '@owerva/browser';
 import type { CrawlLedgerSnapshot } from '@owerva/crawler';
 import type {
@@ -10,6 +11,7 @@ import type {
   Environment,
   Evidence,
   EvidenceKind,
+  VisualBaseline,
 } from '@owerva/schema';
 import type {
   BudgetTracker,
@@ -17,6 +19,18 @@ import type {
   RequestCategory,
   ScopePolicy,
 } from '@owerva/scope';
+
+export type AuditorFetchResult =
+  | ConstrainedFetchResult
+  | {
+      readonly outcome: 'completed';
+      readonly status: number;
+      readonly headers: Record<string, string | string[] | undefined>;
+      readonly body: Buffer;
+      readonly finalUrl: string;
+      readonly redirectsFollowed: number;
+      readonly egressValidation: 'broker';
+    };
 
 export interface PlannedCheck {
   readonly ruleId: string;
@@ -55,14 +69,17 @@ export interface AuditorContext {
   readonly policy: ScopePolicy;
   readonly budget: BudgetTracker;
   readonly observations: SharedObservations;
+  readonly browserSessionScope?: BrowserSessionScope;
+  readonly visualBaseline?: { readonly metadata: VisualBaseline; readonly image: Buffer };
   fetch(
     url: string,
     options?: {
       category?: RequestCategory;
       method?: string;
       headers?: Record<string, string>;
+      maxResponseBytes?: number;
     },
-  ): Promise<ConstrainedFetchResult>;
+  ): Promise<AuditorFetchResult>;
   openPage(
     target: string | ApprovedPageTarget,
     signal?: AbortSignal,
@@ -74,6 +91,8 @@ export interface AuditorContext {
 export interface Auditor {
   readonly id: string;
   readonly version: string;
+  /** May analyze saved observations after network/page budgets are exhausted. */
+  readonly canAnalyzeAfterBudgetExhaustion?: boolean;
   plan(context: AuditorContext): Promise<PlannedCheck[]> | PlannedCheck[];
   run(context: AuditorContext, signal: AbortSignal): Promise<AuditResult>;
 }

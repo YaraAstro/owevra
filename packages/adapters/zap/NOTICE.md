@@ -5,8 +5,8 @@
 ## 1. OWASP Zed Attack Proxy (ZAP)
 
 - **Tool:** OWASP ZAP (Zed Attack Proxy) — Automation Framework
-- **Pinned Version:** `2.16.1`
-- **Pinned OCI Image:** `ghcr.io/zaproxy/zaproxy:2.16.1`
+- **Pinned Version:** `2.17.1`
+- **Pinned OCI Image:** `ghcr.io/zaproxy/zaproxy:2.17.1`
 - **License:** `Apache-2.0` (Apache License, Version 2.0)
 - **Upstream Source:** <https://www.zaproxy.org/> / <https://github.com/zaproxy/zaproxy>
 - **Automation Framework Docs:** <https://www.zaproxy.org/docs/automate/automation-framework/>

@@ -1,0 +1,14 @@
+{
+  "name": "@owerva/worker-egress-broker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@owerva/schema": "workspace:*",
+    "@owerva/scope": "workspace:*"
+  }
+}

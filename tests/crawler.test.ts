@@ -36,6 +36,102 @@ function makePolicyAndBudget(
 }
 
 describe('crawler frontier, ledger, and discovery', () => {
+  it('processes supplied routes and a bounded sitemap after HTML discovery', async () => {
+    const origin = 'http://127.0.0.1:4173';
+    const { policy, budget } = makePolicyAndBudget(origin, { maxPages: 3 });
+    const fetched: string[] = [];
+    const result = await discoverSite({
+      seedUrl: `${origin}/`,
+      suppliedRoutes: ['/supplied', 'https://outside.example/blocked'],
+      policy,
+      budget,
+      maxDepth: 1,
+      includeSitemap: true,
+      fetchSitemap: async (url) => {
+        expect(url).toBe(`${origin}/sitemap.xml`);
+        return `<urlset><url><loc>${origin}/sitemap-only</loc></url></urlset>`;
+      },
+      fetchPage: async (url) => {
+        fetched.push(url);
+        return { kind: 'http', statusCode: 200, finalUrl: url, anchors: [] };
+      },
+    });
+    expect(fetched).toEqual([
+      `${origin}/`,
+      `${origin}/supplied`,
+      `${origin}/sitemap-only`,
+    ]);
+    expect(result.ledger.entries.some(
+      (entry) => entry.disposition === 'excluded' &&
+        entry.url === 'https://outside.example/blocked',
+    )).toBe(true);
+    expect(result.ledger.counts.tested).toBe(3);
+  });
+
+  it('records sitemap routes as skipped when the page ceiling was reached', async () => {
+    const origin = 'http://127.0.0.1:4173';
+    const { policy, budget } = makePolicyAndBudget(origin, { maxPages: 1 });
+    let sitemapFetched = false;
+    const result = await discoverSite({
+      seedUrl: `${origin}/`,
+      policy,
+      budget,
+      maxDepth: 1,
+      includeSitemap: true,
+      fetchSitemap: async () => {
+        sitemapFetched = true;
+        return `<urlset><url><loc>${origin}/extra</loc></url></urlset>`;
+      },
+      fetchPage: async (url) => ({
+        kind: 'http',
+        statusCode: 200,
+        finalUrl: url,
+        anchors: [],
+      }),
+    });
+    expect(sitemapFetched).toBe(true);
+    expect(result.ledger.entries.some(
+      (entry) => entry.normalizedUrl === `${origin}/extra` &&
+        entry.disposition === 'budget-skipped',
+    )).toBe(true);
+    expect(budget.cancelled).toBe(false);
+  });
+
+  it('finalizes visited pages before the remaining time is too short for another page', async () => {
+    const origin = 'http://127.0.0.1:4173';
+    const { policy, config } = makePolicyAndBudget(origin, {
+      maxDurationMs: 1000,
+    });
+    let now = 0;
+    const budget = new BudgetTracker(config.scope, () => now);
+    const fetched: string[] = [];
+    const result = await discoverSite({
+      seedUrl: `${origin}/`,
+      policy,
+      budget,
+      maxDepth: 1,
+      minRemainingMs: 400,
+      fetchPage: async (url) => {
+        fetched.push(url);
+        now = 700;
+        return {
+          kind: 'http',
+          statusCode: 200,
+          finalUrl: url,
+          anchors: ['/next'],
+        };
+      },
+    });
+    expect(fetched).toEqual([`${origin}/`]);
+    expect(result.visitedPages).toHaveLength(1);
+    expect(result.ledger.entries.some(
+      (entry) => entry.normalizedUrl === `${origin}/next` &&
+        entry.disposition === 'budget-skipped' &&
+        entry.reason?.includes('reserved for another page'),
+    )).toBe(true);
+    expect(budget.cancelled).toBe(false);
+  });
+
   it('normalizes URLs, groups parameterized routes deterministically, and deduplicates loops', () => {
     expect(normalizeCrawlUrl('http://127.0.0.1:4173/a/?b=2&a=1#frag')).toBe(
       'http://127.0.0.1:4173/a?a=1&b=2',

@@ -20,6 +20,7 @@ export interface CreatePendingBaselineInput {
   readonly state: string;
   readonly browser: BrowserName;
   readonly browserVersion: string;
+  readonly ruleVersion?: string;
   readonly viewport: Viewport;
   readonly scale?: number;
   readonly locale?: string;
@@ -46,6 +47,7 @@ export function createPendingBaseline(
     state: input.state,
     browser: input.browser,
     browserVersion: input.browserVersion,
+    ruleVersion: input.ruleVersion ?? '1.0.0',
     viewport: input.viewport,
     scale: input.scale ?? 1,
     environment: {
@@ -177,6 +179,58 @@ export function rejectBaseline(input: ReviewBaselineInput): VisualBaseline {
       rejectedAt: timestamp,
       reason,
       history: [...input.baseline.approval.history, event],
+    },
+  });
+}
+
+export interface ReviewBaselineRevisionInput {
+  readonly previous: VisualBaseline;
+  readonly candidate: VisualBaseline;
+  readonly decision: 'approve' | 'reject';
+  readonly actor: string;
+  readonly reason: string;
+  readonly now?: Date;
+}
+
+/** Carries an approved baseline's decision history into a separately reviewed capture. */
+export function reviewBaselineRevision(input: ReviewBaselineRevisionInput): VisualBaseline {
+  const { previous, candidate } = input;
+  const previousEvent = previous.approval.history.at(-1);
+  if (previous.approval.status !== 'approved' ||
+      previousEvent?.action !== 'approved' ||
+      previousEvent.captureHash !== previous.captureHash) {
+    throw new Error('Previous baseline must have a matching approved history entry');
+  }
+  if (candidate.approval.status !== 'pending' || candidate.approval.history.length !== 0) {
+    throw new Error('Revision candidate must be pending with no decision history');
+  }
+  const identity = (baseline: VisualBaseline) => JSON.stringify({
+    target: baseline.target,
+    scenario: baseline.scenario,
+    state: baseline.state,
+    browser: baseline.browser,
+    viewport: baseline.viewport,
+    scale: baseline.scale,
+    locale: baseline.locale,
+    timezoneId: baseline.timezoneId,
+    ruleVersion: baseline.ruleVersion,
+  });
+  if (identity(previous) !== identity(candidate)) {
+    throw new Error('Revision candidate does not match the previous baseline identity');
+  }
+  const reviewed = input.decision === 'approve'
+    ? approveBaseline({ baseline: candidate, actor: input.actor, reason: input.reason, ...(input.now ? { now: input.now } : {}) })
+    : rejectBaseline({ baseline: candidate, actor: input.actor, reason: input.reason, ...(input.now ? { now: input.now } : {}) });
+  const decisionEvent = reviewed.approval.history.at(-1)!;
+  return VisualBaseline.parse({
+    ...reviewed,
+    baselineId: previous.baselineId,
+    approval: {
+      ...reviewed.approval,
+      history: [...previous.approval.history, {
+        ...decisionEvent,
+        previousHash: previous.captureHash,
+      }],
     },
   });
 }

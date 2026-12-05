@@ -111,6 +111,21 @@ const CaptureStep = z
   })
   .strict();
 
+const WaitStep = z
+  .object({
+    ...StepBaseFields,
+    action: z.literal('wait'),
+    durationMs: z.number().int().min(1).max(3_000),
+  })
+  .strict();
+
+const WaitForLoadStep = z
+  .object({
+    ...StepBaseFields,
+    action: z.literal('wait-for-load'),
+  })
+  .strict();
+
 const AxeCheckStep = z
   .object({
     ...StepBaseFields,
@@ -146,6 +161,8 @@ export const JourneyStep = z.discriminatedUnion('action', [
   AssertTextStep,
   AssertFocusStep,
   CaptureStep,
+  WaitStep,
+  WaitForLoadStep,
   AxeCheckStep,
   FillStep,
   SelectStep,
@@ -161,6 +178,8 @@ export const READ_ONLY_JOURNEY_ACTIONS = new Set<JourneyStep['action']>([
   'assert-text',
   'assert-focus',
   'capture',
+  'wait',
+  'wait-for-load',
   'axe-check',
 ]);
 

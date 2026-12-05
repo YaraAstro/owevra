@@ -112,6 +112,10 @@ function defaultExpectedForStep(step: JourneyStep): string {
       return `Element ${describeLocator(step.locator)} has keyboard focus`;
     case 'capture':
       return `Capture screenshot '${step.label ?? 'checkpoint'}'`;
+    case 'wait':
+      return `Wait ${step.durationMs} ms for page scripts`;
+    case 'wait-for-load':
+      return 'Wait for the browser load state';
     case 'axe-check':
       return `Run stateful axe-core accessibility check '${step.label ?? 'state'}'`;
     case 'fill':

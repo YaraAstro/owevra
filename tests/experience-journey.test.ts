@@ -9,6 +9,7 @@ import {
   validateJourneyPlan,
 } from '../packages/auditors/experience/dist/index.js';
 import { loadConfigFromString } from '../packages/config/dist/index.js';
+import { runAudit } from '../packages/core/dist/index.js';
 import { EvidenceStore } from '../packages/evidence/dist/index.js';
 import { BudgetTracker, createScopePolicy } from '../packages/scope/dist/index.js';
 import { startFixtureServer } from '../fixtures/web/server.mjs';
@@ -50,6 +51,83 @@ function makeScope(origin: string, mode: 'fixture' | 'staging' | 'production' = 
 }
 
 describe('scripted journeys and stateful accessibility (@owerva/auditor-experience)', () => {
+  it('runs a configured read-only journey through the main audit report', async () => {
+    const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
+    cleanups.push(fixture.close);
+    const artifactRoot = await makeTempDir();
+    const resolvedConfig = loadConfigFromString(
+      JSON.stringify({
+        version: 1,
+        profile: 'fixture',
+        target: { baseUrl: `${fixture.origin}/gallery` },
+        scope: {
+          mode: 'fixture',
+          allowedOrigins: [fixture.origin],
+          maxPages: 2,
+          maxDepth: 0,
+          maxRequests: 100,
+          maxDurationMs: 60_000,
+          maxBytes: 5_000_000,
+        },
+        browsers: ['chromium'],
+        viewports: [{ width: 375, height: 812 }],
+        auditors: ['navigation', 'experience'],
+        journeys: [{
+          version: 1,
+          id: 'gallery-dialog',
+          steps: [
+            { action: 'navigate', path: '/gallery' },
+            { action: 'wait-for-load', timeoutMs: 10_000 },
+            { action: 'click', locator: { role: 'button', name: 'Open gallery' } },
+            { action: 'assert-visible', locator: { role: 'dialog', name: 'Product gallery' } },
+          ],
+        }],
+        evidence: { screenshots: 'never' },
+      }),
+      { format: 'json' },
+    );
+    const output = await runAudit({ resolvedConfig, artifactsRoot: artifactRoot });
+    const journeyResult = output.result.results.find((result) =>
+      result.ruleId === 'OWERVA-EXP-JOURNEY.gallery-dialog');
+    expect(journeyResult?.outcome).toBe('passed');
+    expect(journeyResult?.evidenceIds.length).toBeGreaterThan(0);
+    expect(output.result.coverage.some((entry) =>
+      entry.ruleId === 'OWERVA-EXP-JOURNEY.gallery-dialog' && entry.outcome === 'passed')).toBe(true);
+  }, 20_000);
+
+  it('reports generic console and page exceptions raised during an interaction', async () => {
+    const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
+    cleanups.push(fixture.close);
+    const artifactRoot = await makeTempDir();
+    const resolvedConfig = loadConfigFromString(
+      JSON.stringify({
+        version: 1,
+        profile: 'fixture',
+        target: { baseUrl: `${fixture.origin}/journey-error` },
+        scope: { mode: 'fixture', allowedOrigins: [fixture.origin], maxPages: 1,
+          maxDepth: 0, maxRequests: 30, maxDurationMs: 30_000, maxBytes: 1_000_000 },
+        browsers: ['chromium'],
+        viewports: [{ width: 375, height: 812 }],
+        auditors: ['experience'],
+        journeys: [{ version: 1, id: 'error-interaction', steps: [
+          { action: 'navigate', path: '/journey-error' },
+          { action: 'click', locator: { role: 'button', name: 'Trigger error' } },
+          { action: 'wait', durationMs: 100 },
+        ] }],
+        evidence: { screenshots: 'never' },
+      }),
+      { format: 'json' },
+    );
+    const output = await runAudit({ resolvedConfig, artifactsRoot: artifactRoot });
+    const result = output.result.results.find((item) =>
+      item.ruleId === 'OWERVA-EXP-JOURNEY.error-interaction');
+    expect(result?.outcome).toBe('failed');
+    expect(result?.reason).toContain('uncaught page-error');
+    expect(result?.reason).toContain('console-error');
+    expect(output.result.findings.some((finding) =>
+      finding.ruleId === result?.ruleId && finding.actual.includes('console-error'))).toBe(true);
+  }, 20_000);
+
   it('executes examples/journeys/gallery.yaml against /gallery, verifies focus/Escape/axe, and stores synthetic trace', async () => {
     const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
     cleanups.push(fixture.close);

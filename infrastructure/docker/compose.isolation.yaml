@@ -17,10 +17,14 @@ networks:
   untrusted_exec_net:
     driver: bridge
     internal: true
+  egress_net:
+    driver: bridge
 
 services:
   broker:
-    image: docker.io/library/node:22.20.0-bookworm-slim
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/egress-broker.Containerfile
     read_only: true
     user: "65532:65532"
     cap_drop:
@@ -28,12 +32,16 @@ services:
     security_opt:
       - no-new-privileges:true
     networks:
-      - mgmt_net
       - untrusted_exec_net
+      - egress_net
+    volumes:
+      - type: bind
+        source: ${OWERA_BROKER_JOB_DIR:?Set OWERA_BROKER_JOB_DIR to the directory created by prepare-egress-registration.mjs}
+        target: /run/owerva
+        read_only: true
     cpus: "1.0"
     mem_limit: "512m"
     pids_limit: 128
-    command: ["node", "-e", "console.log('Owerva narrow broker placeholder')"]
 
   browser-worker:
     build:
@@ -42,8 +50,11 @@ services:
     read_only: true
     cap_drop:
       - ALL
+    cap_add:
+      - SYS_CHROOT
     security_opt:
       - no-new-privileges:true
+      - seccomp=./seccomp_profile.json
     networks:
       - untrusted_exec_net
     tmpfs:
@@ -54,6 +65,13 @@ services:
     pids_limit: 256
     environment:
       OWERA_EGRESS_BROKER: "http://broker:8443"
+      OWERA_BROKER_TOKEN_FILE: "/run/owerva/token"
+      OWERA_BROWSER_JOB_FILE: "/run/owerva/registration.json"
+    volumes:
+      - type: bind
+        source: ${OWERA_BROKER_JOB_DIR:?Set OWERA_BROKER_JOB_DIR to the directory created by prepare-egress-registration.mjs}
+        target: /run/owerva
+        read_only: true
 
   security-worker:
     build:

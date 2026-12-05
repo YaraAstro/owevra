@@ -3,6 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Environment } from '@owerva/schema';
 import {
+  connectChromiumOverCDP,
+  fulfillPinnedBrowserRoute,
+  type BrokerFetch,
+} from '@owerva/browser';
+import {
   defaultDnsResolver,
   evaluateScopePolicy,
   validateResolvedAddress,
@@ -43,6 +48,8 @@ export interface RunLighthouseAuditOptions {
   readonly policy: ScopePolicy | null | undefined;
   readonly budget: BudgetTracker;
   readonly resolver?: DnsResolver;
+  /** Required for contained non-fixture Chrome requests. */
+  readonly brokerFetch?: BrokerFetch;
   readonly chromePath?: string;
   readonly timeoutMs?: number;
   readonly runs?: number;
@@ -74,6 +81,35 @@ export type RunLighthouseAuditResult =
     };
 
 const DEFAULT_TIMEOUT_MS = 45_000;
+
+function paceBrokerRequests(brokerFetch: BrokerFetch): BrokerFetch {
+  let nextStart = Date.now() + 1_000;
+  let queue = Promise.resolve();
+  return async (request) => {
+    const turn = queue.then(async () => {
+      if (request.signal.aborted) throw request.signal.reason ?? new Error('Lighthouse request cancelled');
+      const delay = Math.max(0, nextStart - Date.now());
+      if (delay > 0) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            request.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, delay);
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(request.signal.reason ?? new Error('Lighthouse request cancelled'));
+          };
+          request.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      if (request.signal.aborted) throw request.signal.reason ?? new Error('Lighthouse request cancelled');
+      nextStart = Date.now() + 125;
+    });
+    queue = turn.catch(() => {});
+    await turn;
+    return brokerFetch(request);
+  };
+}
 
 const defaultChromeLauncher: ChromeLauncherAdapter = {
   launch: (opts) =>
@@ -117,6 +153,7 @@ export async function runLighthouseAudit(
     policy,
     budget,
     resolver = defaultDnsResolver,
+    brokerFetch,
     chromePath,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     runs = 1,
@@ -148,30 +185,39 @@ export async function runLighthouseAudit(
     };
   }
 
-  try {
-    const resolved = await resolver(decision.url.hostname);
-    if (resolved.length === 0) {
-      return {
-        outcome: 'scanner-error',
-        reason: `DNS resolution returned no addresses for '${decision.url.hostname}'`,
-      };
-    }
-    for (const entry of resolved) {
-      const addrCheck = validateResolvedAddress(entry.address, policy);
-      if (!addrCheck.allowed) {
+  if (policy.mode !== 'fixture' && !brokerFetch) {
+    return {
+      outcome: 'not-tested',
+      reason: 'Contained Lighthouse requires brokered Chrome routing',
+    };
+  }
+
+  if (!brokerFetch) {
+    try {
+      const resolved = await resolver(decision.url.hostname);
+      if (resolved.length === 0) {
         return {
-          outcome: 'not-tested',
-          reason: addrCheck.reason,
+          outcome: 'scanner-error',
+          reason: `DNS resolution returned no addresses for '${decision.url.hostname}'`,
         };
       }
+      for (const entry of resolved) {
+        const addrCheck = validateResolvedAddress(entry.address, policy);
+        if (!addrCheck.allowed) {
+          return {
+            outcome: 'not-tested',
+            reason: addrCheck.reason,
+          };
+        }
+      }
+    } catch (err) {
+      return {
+        outcome: 'scanner-error',
+        reason: `DNS resolution failed for '${decision.url.hostname}': ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      };
     }
-  } catch (err) {
-    return {
-      outcome: 'scanner-error',
-      reason: `DNS resolution failed for '${decision.url.hostname}': ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    };
   }
 
   const runCount = Math.max(1, Math.min(3, runs));
@@ -186,12 +232,14 @@ export async function runLighthouseAudit(
       };
     }
 
-    const reqBudget = budget.reserveRequest('navigation');
-    if (!reqBudget.allowed) {
-      return {
-        outcome: reqBudget.outcome,
-        reason: reqBudget.reason,
-      };
+    if (!brokerFetch) {
+      const reqBudget = budget.reserveRequest('navigation');
+      if (!reqBudget.allowed) {
+        return {
+          outcome: reqBudget.outcome,
+          reason: reqBudget.reason,
+        };
+      }
     }
 
     if (chromePath) {
@@ -207,6 +255,9 @@ export async function runLighthouseAudit(
 
     const tempProfileDir = await mkdtemp(path.join(os.tmpdir(), 'owerva-lh-'));
     let chrome: Pick<LaunchedChrome, 'port' | 'kill'> | undefined;
+    let routedBrowser: Awaited<ReturnType<typeof connectChromiumOverCDP>> | undefined;
+    const blockedRequests: string[] = [];
+    const pacedBrokerFetch = brokerFetch ? paceBrokerRequests(brokerFetch) : undefined;
 
     try {
       chrome = await chromeLauncher.launch({
@@ -219,6 +270,23 @@ export async function runLighthouseAudit(
           '--disable-background-networking',
         ],
       });
+
+      if (brokerFetch) {
+        routedBrowser = await connectChromiumOverCDP(`http://127.0.0.1:${chrome.port}`);
+        const context = routedBrowser.contexts()[0];
+        if (!context) throw new Error('Chrome default context unavailable for broker routing');
+        await context.route('**/*', async (route) => {
+          await fulfillPinnedBrowserRoute(
+            route,
+            policy,
+            budget,
+            resolver,
+            (reason) => blockedRequests.push(reason),
+            undefined,
+            pacedBrokerFetch,
+          );
+        });
+      }
 
       const controller = new AbortController();
       const timer = setTimeout(() => {
@@ -261,6 +329,14 @@ export async function runLighthouseAudit(
         };
       }
 
+      if (blockedRequests.length > 0) {
+        const budgetBlocks = blockedRequests.filter((reason) => /budget|duration|bytes|requests/i.test(reason)).length;
+        return {
+          outcome: 'not-tested',
+          reason: `${blockedRequests.length} Chrome request(s) were blocked (${budgetBlocks} by budget); Lighthouse metrics would describe incomplete page loading`,
+        };
+      }
+
       const redactedJson = redactLhrForStorage(runnerResult.lhr);
       const byteCheck = budget.recordBytes(Buffer.byteLength(redactedJson, 'utf8'));
       if (!byteCheck.allowed) {
@@ -287,6 +363,14 @@ export async function runLighthouseAudit(
         environment,
         evidenceIds: [rawEv.id],
         rawLhr: runnerResult.lhr,
+        ...(brokerFetch
+          ? {
+              unavailableMetrics: {
+                'server-response-time': 'Brokered route fulfillment obscures remote TTFB',
+              },
+              measurementContext: 'Broker-routed single lab run; network timing is indicative.',
+            }
+          : {}),
       });
       normalizedRuns.push(normalized);
     } catch (err) {
@@ -303,10 +387,11 @@ export async function runLighthouseAudit(
         }`,
       };
     } finally {
+      if (routedBrowser) await routedBrowser.close().catch(() => {});
       if (chrome) {
         await Promise.resolve(chrome.kill()).catch(() => {});
       }
-      await rm(tempProfileDir, { recursive: true, force: true }).catch(() => {});
+      await rm(tempProfileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
     }
   }
 

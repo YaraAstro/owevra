@@ -2,6 +2,7 @@ node_modules/
 dist/
 .next/
 artifacts/
+infrastructure/docker/bundles/
 coverage/
 .env*
 !.env.example

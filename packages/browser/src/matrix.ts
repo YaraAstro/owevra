@@ -48,6 +48,8 @@ export const DEFAULT_CLOCK_SETTINGS: ClockSettings = {
   fixedTime: '2026-01-01T00:00:00.000Z',
 };
 
+export const LIVE_CLOCK_SETTINGS: ClockSettings = { deterministic: false };
+
 export interface MatrixEnvironmentSettings {
   readonly locale: string;
   readonly timezoneId: string;

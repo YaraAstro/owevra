@@ -44,6 +44,57 @@ function makeConfig(origin: string, extra: Record<string, unknown> = {}) {
 }
 
 describe('audit runner lifecycle, resilience, and cleanup', () => {
+  it('analyzes saved observations after a network budget stop while skipping network auditors', async () => {
+    const artifactsRoot = await makeTempArtifactsDir();
+    const executed: string[] = [];
+    const makeAuditor = (id: string, analyzeAfterStop = false): Auditor => ({
+      id,
+      version: '1.0.0',
+      canAnalyzeAfterBudgetExhaustion: analyzeAfterStop,
+      plan: (ctx) => [{
+        ruleId: `${id}.rule`,
+        ruleVersion: '1.0.0',
+        targetId: ctx.targetUrl,
+        environment: { browser: 'chromium', viewport: { width: 375, height: 812 } },
+      }],
+      run: async (ctx) => {
+        executed.push(id);
+        if (id === 'navigation') ctx.budget.cancel('Request ceiling reached');
+        return {
+          runId: ctx.runId,
+          results: [{
+            ruleId: `${id}.rule`,
+            ruleVersion: '1.0.0',
+            targetId: ctx.targetUrl,
+            outcome: 'passed',
+            evidenceIds: [],
+          }],
+          findings: [],
+          coverage: [],
+          artifacts: [],
+        };
+      },
+    });
+
+    const output = await runAudit({
+      resolvedConfig: makeConfig('http://127.0.0.1:4173'),
+      auditors: [
+        makeAuditor('navigation'),
+        makeAuditor('compatibility', true),
+        makeAuditor('network-check'),
+      ],
+      artifactsRoot,
+    });
+
+    expect(executed).toEqual(['navigation', 'compatibility']);
+    expect(output.result.results.map((result) => [result.ruleId, result.outcome])).toEqual([
+      ['navigation.rule', 'passed'],
+      ['compatibility.rule', 'passed'],
+      ['network-check.rule', 'not-tested'],
+    ]);
+    expect(output.events.some((event) => event.message.includes('Request ceiling reached'))).toBe(true);
+  });
+
   it('completes a fixture stub run, writes atomic artifacts, and emits sequential events', async () => {
     const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
     serverCleanups.push(fixture.close);

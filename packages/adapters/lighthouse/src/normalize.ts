@@ -82,6 +82,8 @@ export interface NormalizeLighthouseInput {
   readonly evidenceIds: readonly string[];
   readonly rawLhr: unknown;
   readonly planned?: boolean;
+  readonly unavailableMetrics?: Readonly<Record<string, string>>;
+  readonly measurementContext?: string;
 }
 
 export interface NormalizedLighthouseOutput {
@@ -191,7 +193,7 @@ export function normalizeLighthouseLhr(
       ? { performanceScore: lhr.categories.performance.score }
       : {}),
     measurementNote:
-      'Synthetic lab measurement; TBT is a lab main-thread blocking metric and is not converted to field INP.',
+      `Synthetic lab measurement; TBT is a lab main-thread blocking metric and is not converted to field INP.${input.measurementContext ? ` ${input.measurementContext}` : ''}`,
   };
 
   const results: TestResult[] = [];
@@ -200,6 +202,26 @@ export function normalizeLighthouseLhr(
   const metrics: Record<string, LabMetricSummary> = {};
 
   for (const spec of TRACKED_METRICS) {
+    const unavailableReason = input.unavailableMetrics?.[spec.lhId];
+    if (unavailableReason) {
+      results.push({
+        ruleId: spec.ruleId,
+        ruleVersion: lhVersion,
+        targetId: input.targetId,
+        outcome: 'not-tested',
+        evidenceIds: [...input.evidenceIds],
+        reason: unavailableReason,
+      });
+      coverage.push({
+        targetId: input.targetId,
+        ruleId: spec.ruleId,
+        environment: input.environment,
+        planned: false,
+        outcome: 'not-tested',
+        reason: unavailableReason,
+      });
+      continue;
+    }
     const audit = lhr.audits[spec.lhId];
     if (!audit) {
       const reason = `Lighthouse audit '${spec.lhId}' was not present in LHR`;
@@ -224,7 +246,8 @@ export function normalizeLighthouseLhr(
 
     if (
       audit.scoreDisplayMode === 'notApplicable' ||
-      audit.scoreDisplayMode === 'informative'
+      audit.scoreDisplayMode === 'informative' ||
+      audit.scoreDisplayMode === 'metricSavings'
     ) {
       const reason = `Lighthouse audit '${spec.lhId}' marked '${audit.scoreDisplayMode}'`;
       results.push({
@@ -308,6 +331,7 @@ export function normalizeLighthouseLhr(
         targetId: input.targetId,
         outcome: 'passed',
         evidenceIds: [...input.evidenceIds],
+        ...(input.measurementContext ? { reason: input.measurementContext } : {}),
       });
       coverage.push({
         targetId: input.targetId,
@@ -315,10 +339,11 @@ export function normalizeLighthouseLhr(
         environment: input.environment,
         planned,
         outcome: 'passed',
+        ...(input.measurementContext ? { reason: input.measurementContext } : {}),
       });
     } else {
       const rounded = Math.round(numericValue * 100) / 100;
-      const reason = `${spec.label} measured ${rounded}${spec.unit} (exceeds lab threshold ${spec.threshold}${spec.unit})`;
+      const reason = `${spec.label} measured ${rounded}${spec.unit} (exceeds lab threshold ${spec.threshold}${spec.unit})${input.measurementContext ? `; ${input.measurementContext}` : ''}`;
       results.push({
         ruleId: spec.ruleId,
         ruleVersion: lhVersion,

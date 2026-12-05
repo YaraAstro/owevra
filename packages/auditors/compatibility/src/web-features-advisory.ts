@@ -82,20 +82,6 @@ function compareNumericVersions(a: string, b: string): number {
   return 0;
 }
 
-function hasActualFailureInBrowser(
-  observations: readonly CompatibilityObservation[],
-  browser: BrowserName,
-): boolean {
-  return observations.some(
-    (obs) =>
-      obs.environment.browser === browser &&
-      (obs.snapshot.pageErrors.length > 0 ||
-        obs.snapshot.consoleMessages.some((m) => m.type === 'error') ||
-        obs.snapshot.status === null ||
-        obs.snapshot.status >= 400),
-  );
-}
-
 /**
  * Evaluates explicit observed web feature usage against pinned web-features data
  * and target-browser policy. Never guesses features from minified code.
@@ -110,6 +96,7 @@ export async function evaluateWebFeaturesAdvisory(
   };
 
   const advisories: WebFeatureAdvisoryEntry[] = [];
+  const unknownFeatureIds: string[] = [];
   for (const obsFeature of input.observedFeatures) {
     const entry = (features as Record<string, {
       name?: string;
@@ -118,7 +105,10 @@ export async function evaluateWebFeaturesAdvisory(
         support?: Record<string, string | undefined>;
       };
     }>)[obsFeature.featureId];
-    if (!entry) continue;
+    if (!entry) {
+      unknownFeatureIds.push(obsFeature.featureId);
+      continue;
+    }
 
     const baseline = entry.status?.baseline;
     const support = entry.status?.support ?? {};
@@ -139,9 +129,8 @@ export async function evaluateWebFeaturesAdvisory(
 
     const failsBaseline = input.targetPolicy.requireBaseline === true && baseline === false;
     if (unsupportedBrowsers.length > 0 || failsBaseline) {
-      const corroboratedByFailure = unsupportedBrowsers.some((b) =>
-        hasActualFailureInBrowser(input.observations, b),
-      );
+      // A generic page or console error cannot establish that this feature caused it.
+      const corroboratedByFailure = false;
       advisories.push({
         featureId: obsFeature.featureId,
         name: entry.name ?? obsFeature.featureId,
@@ -163,6 +152,7 @@ export async function evaluateWebFeaturesAdvisory(
         datasetVersion: WEB_FEATURES_DATASET_VERSION,
         targetPolicy: input.targetPolicy,
         observedFeatures: input.observedFeatures,
+        unknownFeatureIds,
         advisories,
       },
       null,
@@ -173,7 +163,38 @@ export async function evaluateWebFeaturesAdvisory(
     hint: 'web-features-advisory',
   });
 
+  if (input.observedFeatures.length === 0 || unknownFeatureIds.length > 0) {
+    const reason = input.observedFeatures.length === 0
+      ? 'No web feature IDs were supplied; feature support was not evaluated'
+      : `Unknown web feature ID(s): ${unknownFeatureIds.join(', ')}`;
+    return {
+      datasetVersion: WEB_FEATURES_DATASET_VERSION,
+      advisories,
+      results: [{
+        ruleId: COMPAT_RULE_WEB_FEATURES,
+        ruleVersion: COMPAT_RULE_VERSION,
+        targetId: input.targetId,
+        outcome: 'not-tested',
+        evidenceIds: [evidence.id],
+        reason,
+      }],
+      coverage: [{
+        targetId: input.targetId,
+        ruleId: COMPAT_RULE_WEB_FEATURES,
+        environment: primaryEnv,
+        planned,
+        outcome: 'not-tested',
+        reason,
+      }],
+      findings: [],
+      artifacts: [evidence],
+    };
+  }
+
   if (advisories.length === 0) {
+    const reason = input.observedFeatures.every((feature) => feature.source === 'declared')
+      ? 'Declared feature IDs meet the supplied browser policy; undeclared usage was not assessed'
+      : undefined;
     return {
       datasetVersion: WEB_FEATURES_DATASET_VERSION,
       advisories,
@@ -184,6 +205,7 @@ export async function evaluateWebFeaturesAdvisory(
           targetId: input.targetId,
           outcome: 'passed',
           evidenceIds: [evidence.id],
+          ...(reason ? { reason } : {}),
         },
       ],
       coverage: [
@@ -193,6 +215,7 @@ export async function evaluateWebFeaturesAdvisory(
           environment: primaryEnv,
           planned,
           outcome: 'passed',
+          ...(reason ? { reason } : {}),
         },
       ],
       findings: [],
@@ -202,7 +225,8 @@ export async function evaluateWebFeaturesAdvisory(
 
   const first = advisories[0]!;
   const anyCorroborated = advisories.some((a) => a.corroboratedByFailure);
-  const reason = `web-features@${WEB_FEATURES_DATASET_VERSION}: observed '${first.featureId}' (${first.name}, baseline=${String(first.baseline)}) has limited/missing support for [${first.unsupportedBrowsers.join(', ') || 'baseline policy'}]; corroboratedByFailure=${String(anyCorroborated)}`;
+  const sourceVerb = first.source === 'declared' ? 'declared' : 'observed';
+  const reason = `web-features@${WEB_FEATURES_DATASET_VERSION}: ${sourceVerb} '${first.featureId}' (${first.name}, baseline=${String(first.baseline)}) has limited/missing support for [${first.unsupportedBrowsers.join(', ') || 'baseline policy'}]; corroboratedByFailure=${String(anyCorroborated)}`;
 
   return {
     datasetVersion: WEB_FEATURES_DATASET_VERSION,

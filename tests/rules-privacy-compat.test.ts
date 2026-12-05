@@ -138,6 +138,13 @@ describe('T23 Step 1: extended responsive rules with two fixture variants each',
               });
               const geometry = await collectResponsiveGeometry(page, {
                 settleMs: 120,
+                ...(routePath === '/resp-cls-bad'
+                  ? {
+                      afterBaseline: () => page.evaluate(() => {
+                        (window as unknown as { owervaTriggerLayoutShift: () => void }).owervaTriggerLayoutShift();
+                      }),
+                    }
+                  : {}),
               });
               const shot = await page.screenshot({ animations: 'disabled' });
               return { geometry, shot };
@@ -260,6 +267,19 @@ describe('T23 Step 2: extended discoverability rules', () => {
     });
     expect(goodOut.results.every((r) => r.outcome === 'passed')).toBe(true);
     expect(goodOut.findings).toHaveLength(0);
+    const graphOut = evaluateExtendedDiscoverability({
+      runId: 'run-disc-graph',
+      targetId: `${fixture.origin}/disc-good`,
+      environment: env,
+      signals: {
+        ...goodSession.value,
+        jsonLdScripts: ['{"@context":"https://schema.org","@graph":[{"@type":"WebSite"}]}'],
+      },
+      robotsTxtBody,
+      sitemapXmlBody,
+      evidenceIds: [ev.id],
+    });
+    expect(graphOut.results.find((result) => result.ruleId === RULE_DISC_STRUCTURED_DATA)?.outcome).toBe('passed');
 
     // Bad variant: missing canonical, skipped heading, missing metadata, invalid JSON-LD
     const badSession = await runApprovedBrowserSession(
@@ -398,7 +418,7 @@ describe('T23 Step 3: privacy consent-state auditor (@owerva/auditor-privacy)', 
 });
 
 describe('T23 Step 4 & Verify P2: web-features advisory, modal failure, and cross-browser disclaimers', () => {
-  it('evaluates explicit observed web-features against pinned dataset and corroborates with browser failures', async () => {
+  it('evaluates explicit web-features against pinned data without attributing unrelated browser errors', async () => {
     const dir = await makeTempDir();
     const store = new EvidenceStore({ runId: 'run-wf', runRoot: dir });
 
@@ -458,7 +478,7 @@ describe('T23 Step 4 & Verify P2: web-features advisory, modal failure, and cros
     expect(out.datasetVersion).toBe(WEB_FEATURES_DATASET_VERSION);
     expect(out.advisories).toHaveLength(1);
     expect(out.advisories[0]?.featureId).toBe('anchor-positioning');
-    expect(out.advisories[0]?.corroboratedByFailure).toBe(true);
+    expect(out.advisories[0]?.corroboratedByFailure).toBe(false);
     expect(out.results[0]?.ruleId).toBe(COMPAT_RULE_WEB_FEATURES);
     expect(out.results[0]?.outcome).toBe('manual-review');
     expect(out.findings[0]?.actual).toContain(WEB_FEATURES_DATASET_VERSION);

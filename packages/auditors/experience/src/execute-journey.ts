@@ -113,11 +113,11 @@ export async function executeJourney(
     allowWriteActions,
   });
 
-  const traceAllowed = recordTrace && scope.policy.mode !== 'production';
+  const traceAllowed = recordTrace && scope.policy.mode === 'fixture';
   const traceNote = traceAllowed
-    ? 'Playwright trace recorded in synthetic/authorized mode; raw zip archive is not log-redacted (redactionStatus=not-applicable).'
+    ? 'Playwright trace recorded for a synthetic fixture; raw zip archive is access restricted and not log-redacted (redactionStatus=not-applicable).'
     : recordTrace
-      ? 'Playwright trace skipped because mode=production restricts raw trace retention.'
+      ? 'Playwright trace skipped because raw trace retention is limited to synthetic fixtures.'
       : 'Playwright trace not requested.';
 
   const stepRecords: StepExecutionRecord[] = [];
@@ -322,6 +322,27 @@ export async function executeJourney(
     artifacts.push(traceEvidence);
   }
 
+  const consoleErrors = sessionRes.consoleMessages.filter(
+    (message) => message.type === 'error',
+  );
+  const hasBrowserErrors = sessionRes.pageErrors.length > 0 || consoleErrors.length > 0;
+  const errorEvidence = hasBrowserErrors
+    ? await recordEvidence({
+        kind: 'network-log',
+        mime: 'application/json',
+        content: JSON.stringify({
+          pageErrorsCount: sessionRes.pageErrors.length,
+          pageErrors: sessionRes.pageErrors.slice(0, 50),
+          consoleErrorsCount: consoleErrors.length,
+          consoleErrors: consoleErrors.slice(0, 50),
+        }),
+        source: 'experience-auditor',
+        sourceVersion: EXPERIENCE_RULE_VERSION,
+        hint: `journey-console-${plan.journey.id}`,
+      })
+    : undefined;
+  if (errorEvidence) artifacts.push(errorEvidence);
+
   const stepSummaryEv = await recordEvidence({
     kind: 'metrics',
     mime: 'application/json',
@@ -341,12 +362,36 @@ export async function executeJourney(
   artifacts.push(stepSummaryEv);
 
   const failedStep = stepRecords.find((s) => s.outcome === 'failed');
-  const journeyOutcome = failedStep ? 'failed' : 'passed';
+  const budgetSkippedStep = stepRecords.find(
+    (step) =>
+      step.outcome === 'skipped' &&
+      step.observed === 'Aborted or budget exhausted before step execution',
+  );
+  const journeyOutcome = budgetSkippedStep
+    ? 'not-tested'
+    : failedStep || hasBrowserErrors
+      ? 'failed'
+      : 'passed';
+  const errorReason = hasBrowserErrors
+    ? `Browser reported ${sessionRes.pageErrors.length} uncaught page-error event(s) and ${consoleErrors.length} console-error event(s); inspect redacted journey evidence`
+    : undefined;
+  const failureReason = [
+    ...(budgetSkippedStep
+      ? [`Journey stopped before '${budgetSkippedStep.stepId}' because the run was aborted or the shared budget was exhausted`]
+      : []),
+    ...(failedStep
+      ? [`Step '${failedStep.stepId}' (${failedStep.action}) failed: ${failedStep.observed}`]
+      : []),
+    ...(errorReason
+      ? [budgetSkippedStep ? `${errorReason}; not classified as a site defect after budget exhaustion` : errorReason]
+      : []),
+  ].join('; ');
   const allEvidenceIds = Array.from(
     new Set([
       stepSummaryEv.id,
       ...stepRecords.flatMap((s) => s.evidenceIds),
       ...(traceEvidence ? [traceEvidence.id] : []),
+      ...(errorEvidence ? [errorEvidence.id] : []),
     ]),
   );
 
@@ -357,11 +402,7 @@ export async function executeJourney(
       targetId: baseUrl,
       outcome: journeyOutcome,
       evidenceIds: allEvidenceIds,
-      ...(failedStep
-        ? {
-            reason: `Step '${failedStep.stepId}' (${failedStep.action}) failed: ${failedStep.observed}`,
-          }
-        : {}),
+      ...(failureReason ? { reason: failureReason } : {}),
     },
     ...axeResults,
   ];
@@ -373,11 +414,7 @@ export async function executeJourney(
       environment,
       planned: true,
       outcome: journeyOutcome,
-      ...(failedStep
-        ? {
-            reason: `Step '${failedStep.stepId}' (${failedStep.action}) failed: ${failedStep.observed}`,
-          }
-        : {}),
+      ...(failureReason ? { reason: failureReason } : {}),
     },
     ...axeCoverage,
   ];
@@ -402,6 +439,24 @@ export async function executeJourney(
       expected: failedStep.expected,
       actual: failedStep.observed,
       remediation: `Inspect step '${failedStep.stepId}' (${failedStep.action}) and fix the underlying UI/accessibility defect.`,
+    });
+  }
+  if (errorEvidence && !budgetSkippedStep) {
+    findings.push({
+      observationId: `obs-${runId}-journey-console-${plan.journey.id}`,
+      ruleId: `${RULE_JOURNEY_STEP}.${plan.journey.id}`,
+      ruleVersion: EXPERIENCE_RULE_VERSION,
+      targetId: baseUrl,
+      location: { url: baseUrl },
+      environment,
+      severity: 'medium',
+      confidence: 'high',
+      verification: 'verified',
+      lifecycle: 'open',
+      evidenceIds: [errorEvidence.id],
+      expected: 'No uncaught page exceptions or console errors during the journey',
+      actual: errorReason!,
+      remediation: 'Inspect the redacted journey console evidence and fix the underlying page error.',
     });
   }
 
@@ -521,6 +576,16 @@ async function runSingleStep(
         hint: `capture-${step.label ?? planned.stepId}`,
       });
       return `Captured screenshot ${ev.relativeKey}`;
+    }
+
+    case 'wait': {
+      await page.waitForTimeout(step.durationMs);
+      return `Waited ${step.durationMs} ms`;
+    }
+
+    case 'wait-for-load': {
+      await page.waitForLoadState('load', { timeout: timeoutMs });
+      return 'Browser load state reached';
     }
 
     case 'axe-check': {

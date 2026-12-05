@@ -1,5 +1,9 @@
 import type { PageSnapshot } from '@owerva/browser';
-import { discoverSite, type CrawlPageOutcome } from '@owerva/crawler';
+import {
+  DEFAULT_MAX_SITEMAP_BYTES,
+  discoverSite,
+  type CrawlPageOutcome,
+} from '@owerva/crawler';
 import type {
   CoverageEntry,
   Environment,
@@ -63,6 +67,7 @@ export function createNavigationAuditor(): Auditor {
         url: string;
         outcome: 'not-tested' | 'scanner-error';
         reason: string;
+        evidenceId: string;
       }> = [];
 
       let evidenceIdx = 0;
@@ -78,7 +83,12 @@ export function createNavigationAuditor(): Auditor {
           snapshot.status !== null &&
           snapshot.status >= 200 &&
           snapshot.status < 400;
-        const outcome = okStatus ? 'passed' : 'failed';
+        const incompleteLoad = snapshot.loadEventObserved === false;
+        const outcome = !okStatus
+          ? 'failed'
+          : incompleteLoad
+            ? 'manual-review'
+            : 'passed';
         const evidenceIds: string[] = [];
 
         const navEv = await context.recordEvidence({
@@ -88,11 +98,22 @@ export function createNavigationAuditor(): Auditor {
             requestedUrl: snapshot.requestedUrl,
             finalUrl: snapshot.finalUrl,
             status: snapshot.status,
+            loadEventObserved: snapshot.loadEventObserved ?? true,
             title: snapshot.title,
             viewport: snapshot.viewport,
             environment: env,
             environmentMetadata: snapshot.environmentMetadata,
-            pageErrors: snapshot.pageErrors,
+            pageErrorsCount: snapshot.pageErrors.length,
+            pageErrors: snapshot.pageErrors.slice(0, 50),
+            consoleErrorsCount: snapshot.consoleMessages.filter(
+              (message) => message.type === 'error',
+            ).length,
+            consoleErrors: snapshot.consoleMessages
+              .filter((message) => message.type === 'error')
+              .slice(0, 50),
+            scanPolicyBlockedRequestsCount: snapshot.requests.filter(
+              (request) => request.blockedReason !== undefined,
+            ).length,
             requestsCount: snapshot.requests.length,
             responsesCount: snapshot.responses.length,
           }),
@@ -144,6 +165,8 @@ export function createNavigationAuditor(): Auditor {
           snapshot.status === null
             ? 'Navigation completed without an HTTP status code'
             : `Unexpected HTTP status ${snapshot.status}`;
+        const incompleteReason =
+          'DOMContentLoaded completed, but the full load event was not observed; rendering and later runtime errors may be incomplete';
 
         results.push({
           ruleId: NAVIGATION_RULE_ID,
@@ -151,7 +174,11 @@ export function createNavigationAuditor(): Auditor {
           targetId,
           outcome,
           evidenceIds,
-          ...(okStatus ? {} : { reason: failureReason }),
+          ...(!okStatus
+            ? { reason: failureReason }
+            : incompleteLoad
+              ? { reason: incompleteReason }
+              : {}),
         });
 
         coverage.push({
@@ -160,7 +187,11 @@ export function createNavigationAuditor(): Auditor {
           environment: env,
           planned,
           outcome,
-          ...(okStatus ? {} : { reason: failureReason }),
+          ...(!okStatus
+            ? { reason: failureReason }
+            : incompleteLoad
+              ? { reason: incompleteReason }
+              : {}),
         });
 
         if (!okStatus) {
@@ -185,9 +216,34 @@ export function createNavigationAuditor(): Auditor {
 
       const discovery = await discoverSite({
         seedUrl: context.targetUrl,
+        suppliedRoutes: context.config.target.routes,
         policy: context.policy,
         budget: context.budget,
         maxDepth: context.config.scope.maxDepth,
+        includeSitemap: context.config.target.includeSitemap ?? false,
+        fetchSitemap: async (sitemapUrl) => {
+          const response = await context.fetch(sitemapUrl, {
+            category: 'navigation',
+            method: 'GET',
+            headers: { Accept: 'application/xml, text/xml' },
+            maxResponseBytes: DEFAULT_MAX_SITEMAP_BYTES,
+          });
+          if (response.outcome !== 'completed') {
+            throw new Error(`Sitemap fetch failed: ${response.reason}`);
+          }
+          if (response.status === 404) return null;
+          if (response.status !== 200) {
+            throw new Error(`Sitemap returned HTTP ${response.status}`);
+          }
+          if (response.body.byteLength > DEFAULT_MAX_SITEMAP_BYTES) {
+            throw new Error('Sitemap exceeds maximum size');
+          }
+          return response.body.toString('utf8');
+        },
+        minRemainingMs:
+          context.config.scope.mode === 'fixture'
+            ? 0
+            : Math.min(60_000, Math.floor(context.config.scope.maxDurationMs / 2)),
         signal,
         fetchPage: async (url, pageSignal): Promise<CrawlPageOutcome> => {
           const opened = await context.openPage(
@@ -208,14 +264,36 @@ export function createNavigationAuditor(): Auditor {
               statusCode: opened.snapshot.status ?? 0,
               finalUrl: opened.snapshot.finalUrl,
               anchors: opened.snapshot.anchors,
+              loadEventObserved: opened.snapshot.loadEventObserved,
             };
           }
+
+          const failureEv = await context.recordEvidence({
+            kind: 'network-log',
+            mime: 'application/json',
+            content: JSON.stringify({
+              requestedUrl: url,
+              outcome: opened.outcome,
+              reason: opened.reason,
+              status: opened.status ?? null,
+              pageErrors: opened.pageErrors?.slice(0, 50) ?? [],
+              consoleErrors: opened.consoleErrors ?? [],
+              responseCount: opened.responseCount ?? 0,
+              blockedRequestReasons: opened.blockedRequestReasons ?? [],
+              budget: context.budget.snapshot(),
+            }),
+            hint: `navigation-failure-${failedSeeds.length + 1}`,
+            source: 'navigation',
+            sourceVersion: NAVIGATION_RULE_VERSION,
+          });
+          artifacts.push(failureEv);
 
           if (opened.outcome === 'not-tested') {
             failedSeeds.push({
               url,
               outcome: 'not-tested',
               reason: opened.reason,
+              evidenceId: failureEv.id,
             });
             return {
               kind: 'budget-skipped',
@@ -227,10 +305,15 @@ export function createNavigationAuditor(): Auditor {
             url,
             outcome: 'scanner-error',
             reason: opened.reason,
+            evidenceId: failureEv.id,
           });
           return {
             kind: 'error',
-            failureKind: 'browser-crash',
+            failureKind: /timed? ?out|timeout/i.test(opened.reason)
+              ? 'timeout'
+              : /crash/i.test(opened.reason)
+                ? 'browser-crash'
+                : 'unknown',
             reason: opened.reason,
           };
         },
@@ -259,6 +342,7 @@ export function createNavigationAuditor(): Auditor {
               url: context.targetUrl,
               outcome: 'scanner-error' as const,
               reason: 'Navigation produced no visited pages',
+              evidenceId: ledgerEv.id,
             })
           : undefined;
 
@@ -273,7 +357,7 @@ export function createNavigationAuditor(): Auditor {
               ruleVersion: NAVIGATION_RULE_VERSION,
               targetId: primarySeedFailure.url,
               outcome: primarySeedFailure.outcome,
-              evidenceIds: [ledgerEv.id],
+              evidenceIds: [ledgerEv.id, primarySeedFailure.evidenceId],
               reason: primarySeedFailure.reason,
             });
             coverage.push({
@@ -354,6 +438,26 @@ export function createNavigationAuditor(): Auditor {
             });
           }
         }
+      }
+
+      for (const failure of failedSeeds) {
+        if (primarySeedFailure?.url === failure.url) continue;
+        results.push({
+          ruleId: NAVIGATION_RULE_ID,
+          ruleVersion: NAVIGATION_RULE_VERSION,
+          targetId: failure.url,
+          outcome: failure.outcome,
+          evidenceIds: [ledgerEv.id, failure.evidenceId],
+          reason: failure.reason,
+        });
+        coverage.push({
+          targetId: failure.url,
+          ruleId: NAVIGATION_RULE_ID,
+          environment: primaryEnv,
+          planned: false,
+          outcome: failure.outcome,
+          reason: failure.reason,
+        });
       }
 
       return {

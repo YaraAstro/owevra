@@ -15,7 +15,13 @@ import {
   type PageSnapshot,
 } from '../packages/browser/dist/index.js';
 import { loadConfigFromString } from '../packages/config/dist/index.js';
-import { EXIT_CODES, runAudit } from '../packages/core/dist/index.js';
+import {
+  createAuditPlan,
+  EXIT_CODES,
+  runAudit,
+  selectAllowedAuditors,
+  type AuditorContext,
+} from '../packages/core/dist/index.js';
 import { startFixtureServer } from '../fixtures/web/server.mjs';
 
 const tempDirs: string[] = [];
@@ -35,6 +41,29 @@ async function makeTempArtifactsDir() {
 }
 
 describe('browser matrix, partial engine failure, and compatibility auditor', () => {
+  it('records the live clock setting in a staging plan', async () => {
+    const targetUrl = 'https://staging.example.com/';
+    const config = loadConfigFromString(
+      JSON.stringify({
+        version: 1,
+        profile: 'quick',
+        target: { baseUrl: targetUrl },
+        scope: { mode: 'staging', allowedOrigins: ['https://staging.example.com'] },
+        auditors: ['navigation'],
+      }),
+      { format: 'json' },
+    ).config;
+    const plan = await createAuditPlan({
+      config,
+      targetUrl,
+      activeAuditors: selectAllowedAuditors(['navigation']),
+      context: { config } as AuditorContext,
+    });
+    expect(plan.matrixPlan.toPlannedMatrix().clockSettings).toEqual({
+      deterministic: false,
+    });
+  });
+
   it('generates unique planned work IDs and exact matrix cardinality', () => {
     const plan = buildBrowserMatrix({
       targets: ['http://127.0.0.1:4173/good', 'http://127.0.0.1:4173/about'],
@@ -319,7 +348,10 @@ describe('browser matrix, partial engine failure, and compatibility auditor', ()
             browser: 'webkit',
             viewport: { width: 375, height: 812 },
           },
-          snapshot: baseSnapshot(500, 420, 1),
+          snapshot: {
+            ...baseSnapshot(500, 420, 1),
+            pageErrors: ['first runtime issue', 'second runtime issue'],
+          },
           evidenceIds: ['ev-2'],
         },
       ],
@@ -348,9 +380,55 @@ describe('browser matrix, partial engine failure, and compatibility auditor', ()
 
     expect(navParity?.outcome).toBe('manual-review');
     expect(consoleRes?.outcome).toBe('manual-review');
+    expect(consoleRes?.reason).toContain('2 uncaught page error(s), 1 console error(s)');
     expect(renderAdv?.outcome).toBe('manual-review');
     expect(
       out.findings.every((f) => f.verification === 'manual-review'),
     ).toBe(true);
+  });
+
+  it('marks scan-policy resource aborts as incomplete coverage while retaining real page errors', async () => {
+    const targetId = 'https://staging.example.com/admin';
+    const snapshot: PageSnapshot = {
+      requestedUrl: targetId, finalUrl: targetId, status: 200,
+      title: 'Admin login',
+      viewport: { width: 375, height: 812, clientWidth: 375,
+        scrollWidth: 375, scrollHeight: 812 },
+      overflowCandidates: [], documentHeaders: {}, anchors: [], pageErrors: [],
+      consoleMessages: [{ type: 'error',
+        text: 'Failed to load resource: net::ERR_BLOCKED_BY_CLIENT.Inspector',
+        source: 'scan-policy' }],
+      requests: [{ url: 'https://outside.example.test/image.png', method: 'GET',
+        resourceType: 'image', isNavigation: false, blockedReason: 'Origin outside scope' }],
+      responses: [], loadEventObserved: true,
+    };
+    const recordEvidence = async (input: { kind: 'metrics' | 'network-log';
+      mime: string; content: Buffer | string; source: string; sourceVersion: string }) => ({
+      id: 'ev-scan-policy', kind: input.kind, mime: input.mime,
+      sha256: 'a'.repeat(64), bytes: Buffer.byteLength(input.content),
+      relativeKey: 'evidence/scan-policy.json', createdAt: new Date().toISOString(),
+      source: input.source, sourceVersion: input.sourceVersion,
+    });
+    const observation = { targetId, finalUrl: targetId,
+      environment: { browser: 'chromium' as const, viewport: { width: 375, height: 812 } },
+      evidenceIds: ['ev-nav'], snapshot };
+    const blockedOnly = await evaluateCompatibility({
+      runId: 'scan-policy-only', targetId, observations: [observation], recordEvidence,
+    });
+    expect(blockedOnly.results.find((result) =>
+      result.ruleId === COMPAT_RULE_CONSOLE_FAILURE)?.outcome).toBe('not-tested');
+    expect(blockedOnly.findings.find((finding) =>
+      finding.ruleId === COMPAT_RULE_CONSOLE_FAILURE)).toBeUndefined();
+
+    const withRealError = await evaluateCompatibility({
+      runId: 'scan-policy-and-page-error', targetId,
+      observations: [{ ...observation, snapshot: {
+        ...snapshot, pageErrors: ['real application exception'],
+      } }], recordEvidence,
+    });
+    expect(withRealError.results.find((result) =>
+      result.ruleId === COMPAT_RULE_CONSOLE_FAILURE)?.outcome).toBe('failed');
+    expect(withRealError.findings.find((finding) =>
+      finding.ruleId === COMPAT_RULE_CONSOLE_FAILURE)).toBeDefined();
   });
 });

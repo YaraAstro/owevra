@@ -1,5 +1,5 @@
 import type { ComparisonReport } from '@owerva/findings';
-import type { AuditResult, AuditRun, Evidence } from '@owerva/schema';
+import type { AuditResult, AuditRun, CoverageEntry, Evidence, Finding } from '@owerva/schema';
 
 export interface HtmlReportInput {
   readonly run?: AuditRun;
@@ -7,6 +7,32 @@ export interface HtmlReportInput {
   readonly exitCode?: number;
   readonly notice?: string;
   readonly comparison?: ComparisonReport;
+}
+
+const REPORT_CATEGORIES = [
+  ['security', 'Security'],
+  ['privacy', 'Privacy'],
+  ['accessibility', 'Accessibility'],
+  ['visual', 'Visual & responsive'],
+  ['discoverability', 'Discoverability'],
+  ['compatibility', 'Compatibility'],
+  ['performance', 'Performance'],
+  ['experience', 'Experience & reliability'],
+  ['other', 'Other'],
+] as const;
+
+type ReportCategory = (typeof REPORT_CATEGORIES)[number][0];
+
+export function categoryForRule(ruleId: string): ReportCategory {
+  if (ruleId.startsWith('OWERVA-SEC-')) return 'security';
+  if (ruleId.startsWith('OWERVA-PRIV-')) return 'privacy';
+  if (ruleId.startsWith('OWERVA-A11Y-') || ruleId.startsWith('OWERVA-EXP-STATEFUL-A11Y') || ruleId.startsWith('OWERVA-EXP-SCREENREADER')) return 'accessibility';
+  if (ruleId.startsWith('OWERVA-VISUAL-') || ruleId.startsWith('OWERVA-RESP-')) return 'visual';
+  if (ruleId.startsWith('OWERVA-DISC-')) return 'discoverability';
+  if (ruleId.startsWith('OWERVA-COMPAT-')) return 'compatibility';
+  if (ruleId.startsWith('OWERVA-PERF-')) return 'performance';
+  if (ruleId.startsWith('OWERVA-EXP-') || ruleId.startsWith('OWERVA-REL-') || ruleId.startsWith('OWERVA-NAV-')) return 'experience';
+  return 'other';
 }
 
 export function escapeHtml(raw: string): string {
@@ -72,10 +98,10 @@ export function formatHtmlReport(input: HtmlReportInput): string {
     result.artifacts.map((ev) => [ev.id, ev]),
   );
 
-  const findingsRows =
-    result.findings.length === 0
+  const renderFindingsRows = (findings: readonly Finding[]): string =>
+    findings.length === 0
       ? '<tr><td colspan="7" class="muted">No findings recorded.</td></tr>'
-      : result.findings
+      : findings
           .map((f) => {
             const loc = f.location.selector
               ? `${f.location.url} (${f.location.selector})`
@@ -93,10 +119,10 @@ export function formatHtmlReport(input: HtmlReportInput): string {
           })
           .join('\n');
 
-  const coverageRows =
-    result.coverage.length === 0
+  const renderCoverageRows = (coverage: readonly CoverageEntry[]): string =>
+    coverage.length === 0
       ? '<tr><td colspan="5" class="muted">No coverage entries recorded.</td></tr>'
-      : result.coverage
+      : coverage
           .map((c) => {
             const env = `${c.environment.browser} ${c.environment.viewport.width}x${c.environment.viewport.height}`;
             return `<tr>
@@ -108,6 +134,40 @@ export function formatHtmlReport(input: HtmlReportInput): string {
 </tr>`;
           })
           .join('\n');
+
+  const renderTables = (findings: readonly Finding[], coverage: readonly CoverageEntry[]): string => `<section>
+  <h2>Findings</h2>
+  <table>
+    <thead><tr><th>Rule</th><th>Severity / Confidence / Verification</th><th>Location &amp; Environment</th><th>Expected</th><th>Actual / Repro</th><th>Remediation</th><th>Evidence</th></tr></thead>
+    <tbody>${renderFindingsRows(findings)}</tbody>
+  </table>
+</section>
+<section>
+  <h2>Coverage</h2>
+  <table>
+    <thead><tr><th>Rule</th><th>Target</th><th>Environment</th><th>Planned</th><th>Outcome</th></tr></thead>
+    <tbody>${renderCoverageRows(coverage)}</tbody>
+  </table>
+</section>`;
+
+  const categoryControls = REPORT_CATEGORIES.map(([key, label]) => {
+    const count = result.findings.filter((finding) => categoryForRule(finding.ruleId) === key).length;
+    return `<input type="radio" id="report-${key}" name="report-category"><label for="report-${key}">${label} (${count})</label>`;
+  }).join('\n');
+  const categoryPanels = REPORT_CATEGORIES.map(([key, label]) => {
+    const findings = result.findings.filter((finding) => categoryForRule(finding.ruleId) === key);
+    const coverage = result.coverage.filter((entry) => categoryForRule(entry.ruleId) === key);
+    return `<div class="category-panel" id="panel-${key}"><h2>${label}</h2>${renderTables(findings, coverage)}</div>`;
+  }).join('\n');
+  const categorySelectors = REPORT_CATEGORIES.map(([key]) =>
+    `#report-${key}:checked ~ #panel-${key} { display: block; }`,
+  ).join('\n  ');
+  const categoryTabs = `<div class="category-tabs" role="group" aria-label="Report category">
+  <input type="radio" id="report-all" name="report-category" checked><label for="report-all">All (${result.findings.length})</label>
+  ${categoryControls}
+  <div class="category-panel" id="panel-all">${renderTables(result.findings, result.coverage)}</div>
+  ${categoryPanels}
+</div>`;
 
   const comparisonSection = comparison
     ? `<section>
@@ -145,6 +205,15 @@ export function formatHtmlReport(input: HtmlReportInput): string {
   code { font-family: ui-monospace, monospace; font-size: 0.85em; }
   .muted { color: #57606a; }
   .meta { background: #f6f8fa; padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; }
+  .category-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 1.5rem; }
+  .category-tabs > input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .category-tabs > label { padding: 0.5rem 0.7rem; border: 1px solid #d0d7de; border-radius: 6px; cursor: pointer; }
+  .category-tabs > input:checked + label { background: #e8f0ff; border-color: #4f79bd; font-weight: 600; }
+  .category-tabs > input:focus-visible + label { outline: 2px solid #1558b0; outline-offset: 2px; }
+  .category-panel { display: none; flex-basis: 100%; min-width: 0; }
+  #report-all:checked ~ #panel-all { display: block; }
+  ${categorySelectors}
+  @media print { #panel-all { display: block !important; } .category-panel:not(#panel-all), .category-tabs > input, .category-tabs > label { display: none !important; } }
 </style>
 </head>
 <body>
@@ -157,42 +226,7 @@ export function formatHtmlReport(input: HtmlReportInput): string {
   <p><strong>Summary Counts:</strong> Results: ${result.results.length} | Findings: ${result.findings.length} | Coverage Entries: ${result.coverage.length} | Artifacts: ${result.artifacts.length}</p>
 </div>
 ${comparisonSection}
-<section>
-  <h2>Findings</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Rule</th>
-        <th>Severity / Confidence / Verification</th>
-        <th>Location &amp; Environment</th>
-        <th>Expected</th>
-        <th>Actual / Repro</th>
-        <th>Remediation</th>
-        <th>Evidence</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${findingsRows}
-    </tbody>
-  </table>
-</section>
-<section>
-  <h2>Coverage</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Rule</th>
-        <th>Target</th>
-        <th>Environment</th>
-        <th>Planned</th>
-        <th>Outcome</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${coverageRows}
-    </tbody>
-  </table>
-</section>
+${categoryTabs}
 </body>
 </html>
 `;

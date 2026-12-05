@@ -36,6 +36,53 @@ async function makeTempArtifactsDir() {
 }
 
 describe('lighthouse and axe-core adapters', () => {
+  it('routes Lighthouse Chrome requests through the supplied broker transport', async () => {
+    const fixture = await startFixtureServer({ host: '127.0.0.1', port: 0 });
+    cleanups.push(fixture.close);
+    const config = loadConfigFromString(JSON.stringify({
+      version: 1,
+      profile: 'fixture',
+      target: { baseUrl: `${fixture.origin}/good` },
+      scope: {
+        mode: 'fixture', allowedOrigins: [fixture.origin],
+        maxRequests: 100, maxBytes: 10_000_000, maxDurationMs: 120_000,
+      },
+      auditors: ['performance'],
+    }), { format: 'json' });
+    const budget = new BudgetTracker(config.config.scope);
+    const policy = createScopePolicy(config.config);
+    let brokerRequests = 0;
+    const result = await runLighthouseAudit({
+      runId: 'run-lighthouse-broker',
+      targetUrl: `${fixture.origin}/good`,
+      environment: { browser: 'chromium', viewport: { width: 375, height: 812 } },
+      policy,
+      budget,
+      brokerFetch: async (request) => {
+        brokerRequests += 1;
+        const response = await fetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          signal: request.signal,
+          redirect: 'manual',
+        });
+        return {
+          status: response.status,
+          headers: Object.fromEntries(response.headers),
+          body: Buffer.from(await response.arrayBuffer()),
+        };
+      },
+      recordEvidence: async () => ({ id: 'ev-lighthouse-broker' }),
+    });
+    expect(result.outcome).toBe('completed');
+    if (result.outcome === 'completed') {
+      expect(result.normalized.results.find((entry) => entry.ruleId === 'OWERVA-PERF-TTFB')?.outcome).toBe('not-tested');
+      expect(result.normalized.provenance.measurementNote).toContain('Broker-routed');
+    }
+    expect(brokerRequests).toBeGreaterThan(0);
+    expect(budget.snapshot().requests).toBeGreaterThan(0);
+  }, 90_000);
+
   it('normalizes synthetic axe-core output, distinguishes manual-review/not-tested, and rejects malformed payloads', () => {
     const env = { browser: 'chromium' as const, viewport: { width: 375, height: 812 } };
 
@@ -149,7 +196,11 @@ describe('lighthouse and axe-core adapters', () => {
             numericUnit: 'millisecond',
             score: 0.65,
           },
-          // server-response-time intentionally omitted to test missing metric guard
+          'server-response-time': {
+            id: 'server-response-time',
+            scoreDisplayMode: 'metricSavings',
+            numericValue: 0,
+          },
         },
       },
     });

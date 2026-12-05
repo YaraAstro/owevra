@@ -1,0 +1,7 @@
+# Rootless Podman override for the browser worker. The Docker-oriented
+# seccomp_profile.json prevents Node startup on the verified Windows/WSL2
+# Podman runtime; keep Podman's default seccomp policy instead.
+services:
+  browser-worker:
+    security_opt: !override
+      - no-new-privileges:true

@@ -1,0 +1,15 @@
+.git
+.codex
+.agents
+.aws
+node_modules
+**/node_modules
+!infrastructure/docker/bundles/egress-broker/node_modules
+!infrastructure/docker/bundles/egress-broker/node_modules/**
+!infrastructure/docker/bundles/browser-worker/node_modules
+!infrastructure/docker/bundles/browser-worker/node_modules/**
+artifacts
+**/.env
+**/.env.*
+*.log
+*.tar

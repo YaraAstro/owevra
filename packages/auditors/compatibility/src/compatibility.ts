@@ -68,9 +68,13 @@ function isNavigationOk(snapshot: PageSnapshot): boolean {
 
 function countConsoleFailures(snapshot: PageSnapshot): number {
   const errorConsole = snapshot.consoleMessages.filter(
-    (m) => m.type === 'error',
+    (m) => m.type === 'error' && m.source !== 'scan-policy',
   ).length;
   return errorConsole + snapshot.pageErrors.length;
+}
+
+function countScanPolicyBlocks(snapshot: PageSnapshot): number {
+  return snapshot.requests.filter((request) => request.blockedReason !== undefined).length;
 }
 
 function summarizeEngineDisclaimers(
@@ -147,6 +151,10 @@ export async function evaluateCompatibility(
       status: obs.snapshot.status,
       navigationOk: isNavigationOk(obs.snapshot),
       consoleErrorCount: countConsoleFailures(obs.snapshot),
+      scanPolicyBlockedRequestCount: countScanPolicyBlocks(obs.snapshot),
+      scanPolicyConsoleCount: obs.snapshot.consoleMessages.filter(
+        (message) => message.source === 'scan-policy',
+      ).length,
       measuredViewport: obs.snapshot.viewport,
       overflowCount: obs.snapshot.overflowCandidates.filter(
         (c) => c.classification === 'confirmed',
@@ -286,21 +294,35 @@ export async function evaluateCompatibility(
   const consoleFailed = observations.filter(
     (o) => countConsoleFailures(o.snapshot) > 0,
   );
+  const incompleteLoad = observations.filter(
+    (o) => o.snapshot.loadEventObserved === false,
+  );
   if (consoleFailed.length === 0) {
+    const blockedResources = observations.some(
+      (o) => countScanPolicyBlocks(o.snapshot) > 0,
+    );
+    const incompleteReason = blockedResources
+      ? 'The scan blocked page resources under its scope or transport policy; console coverage for those resources is incomplete'
+      : 'Full load event was not observed on every page; later console or page errors may be missing';
+    const incomplete = incompleteLoad.length > 0 || blockedResources;
     results.push({
       ruleId: COMPAT_RULE_CONSOLE_FAILURE,
       ruleVersion: COMPAT_RULE_VERSION,
       targetId,
-      outcome: 'passed',
+      outcome: incomplete ? 'not-tested' : 'passed',
       evidenceIds: allObsEvidenceIds,
+      ...(incomplete ? { reason: incompleteReason } : {}),
     });
     for (const obs of observations) {
+      const incomplete = obs.snapshot.loadEventObserved === false ||
+        countScanPolicyBlocks(obs.snapshot) > 0;
       coverage.push({
         targetId: obs.targetId,
         ruleId: COMPAT_RULE_CONSOLE_FAILURE,
         environment: obs.environment,
         planned,
-        outcome: 'passed',
+        outcome: incomplete ? 'not-tested' : 'passed',
+        ...(incomplete ? { reason: incompleteReason } : {}),
       });
     }
   } else {
@@ -309,9 +331,23 @@ export async function evaluateCompatibility(
       new Set(consoleFailed.map((o) => o.environment.browser)),
     ).join(', ');
     const outcome = allFailed ? 'failed' : 'manual-review';
-    const reason = allFailed
+    const pageErrorCount = consoleFailed.reduce(
+      (count, obs) => count + obs.snapshot.pageErrors.length,
+      0,
+    );
+    const consoleErrorCount = consoleFailed.reduce(
+      (count, obs) =>
+        count +
+        obs.snapshot.consoleMessages.filter(
+          (message) => message.type === 'error' && message.source !== 'scan-policy',
+        )
+          .length,
+      0,
+    );
+    const scopeReason = allFailed
       ? `Console/page errors observed across all tested engines (${failedEngines})`
       : `Engine-specific console/page errors observed on [${failedEngines}]`;
+    const reason = `${scopeReason}: ${pageErrorCount} uncaught page error(s), ${consoleErrorCount} console error(s). Inspect redacted navigation evidence for messages.`;
 
     results.push({
       ruleId: COMPAT_RULE_CONSOLE_FAILURE,
@@ -323,13 +359,23 @@ export async function evaluateCompatibility(
     });
     for (const obs of observations) {
       const hasErr = countConsoleFailures(obs.snapshot) > 0;
+      const incomplete = obs.snapshot.loadEventObserved === false ||
+        countScanPolicyBlocks(obs.snapshot) > 0;
       coverage.push({
         targetId: obs.targetId,
         ruleId: COMPAT_RULE_CONSOLE_FAILURE,
         environment: obs.environment,
         planned,
-        outcome: hasErr ? outcome : 'passed',
-        ...(hasErr ? { reason } : {}),
+        outcome: hasErr
+          ? outcome
+          : incomplete
+            ? 'not-tested'
+            : 'passed',
+        ...(hasErr
+          ? { reason }
+          : incomplete
+            ? { reason: 'Full load event or scan-policy-blocked resources limited console coverage' }
+            : {}),
       });
     }
     findings.push({
@@ -382,20 +428,25 @@ export async function evaluateCompatibility(
   }
 
   if (renderingDiffReasons.length === 0) {
+    const incompleteReason =
+      'Full load event was not observed on every page; final layout may differ';
     results.push({
       ruleId: COMPAT_RULE_RENDERING_ADVISORY,
       ruleVersion: COMPAT_RULE_VERSION,
       targetId,
-      outcome: 'passed',
+      outcome: incompleteLoad.length > 0 ? 'not-tested' : 'passed',
       evidenceIds: allObsEvidenceIds,
+      ...(incompleteLoad.length > 0 ? { reason: incompleteReason } : {}),
     });
     for (const obs of observations) {
+      const incomplete = obs.snapshot.loadEventObserved === false;
       coverage.push({
         targetId: obs.targetId,
         ruleId: COMPAT_RULE_RENDERING_ADVISORY,
         environment: obs.environment,
         planned,
-        outcome: 'passed',
+        outcome: incomplete ? 'not-tested' : 'passed',
+        ...(incomplete ? { reason: incompleteReason } : {}),
       });
     }
   } else {

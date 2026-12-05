@@ -1,28 +1,31 @@
 {
-    "name": "@owerva/cli",
-    "version": "0.0.0",
-    "private": true,
-    "type": "module",
-    "bin": {
-        "owerva": "./dist/index.js"
-    },
-    "exports": {
-        ".": {
-            "types": "./dist/index.d.ts",
-            "default": "./dist/index.js"
-        }
-    },
-    "scripts": {
-        "typecheck": "tsc -p tsconfig.json --noEmit",
-        "build": "tsc -p tsconfig.json"
-    },
-    "dependencies": {
-        "@owerva/config": "workspace:*",
-        "@owerva/core": "workspace:*",
-        "@owerva/findings": "workspace:*",
-        "@owerva/policy": "workspace:*",
-        "@owerva/reporters": "workspace:*",
-        "@owerva/schema": "workspace:*",
-        "commander": "15.1.0"
+  "name": "@owerva/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "owerva": "./dist/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@owerva/config": "workspace:*",
+    "@owerva/core": "workspace:*",
+    "@owerva/auditor-visual": "workspace:*",
+    "@owerva/adapter-zap": "workspace:*",
+    "@owerva/findings": "workspace:*",
+    "@owerva/policy": "workspace:*",
+    "@owerva/reporters": "workspace:*",
+    "@owerva/schema": "workspace:*",
+    "@owerva/scope": "workspace:*",
+    "commander": "15.1.0"
+  }
 }

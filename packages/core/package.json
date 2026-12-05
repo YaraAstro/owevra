@@ -20,10 +20,13 @@
     "dependencies": {
         "@owerva/adapter-axe": "workspace:*",
         "@owerva/adapter-lighthouse": "workspace:*",
+        "@owerva/auditor-experience": "workspace:*",
+        "@owerva/auditor-privacy": "workspace:*",
         "@owerva/auditor-compatibility": "workspace:*",
         "@owerva/auditor-discoverability": "workspace:*",
         "@owerva/auditor-responsive": "workspace:*",
         "@owerva/auditor-security": "workspace:*",
+        "@owerva/auditor-visual": "workspace:*",
         "@owerva/browser": "workspace:*",
         "@owerva/config": "workspace:*",
         "@owerva/crawler": "workspace:*",

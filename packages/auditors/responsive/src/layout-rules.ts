@@ -127,7 +127,11 @@ export interface ResponsiveGeometrySnapshot {
  */
 export async function collectResponsiveGeometry(
   page: PlaywrightPage,
-  options: { readonly settleMs?: number } = {},
+  options: {
+    readonly settleMs?: number;
+    /** Controlled fixture action after the geometry baseline is captured. */
+    readonly afterBaseline?: () => Promise<void>;
+  } = {},
 ): Promise<ResponsiveGeometrySnapshot> {
   const settleMs = options.settleMs ?? 150;
 
@@ -175,6 +179,8 @@ export async function collectResponsiveGeometry(
     }
     return tracked;
   });
+
+  await options.afterBaseline?.();
 
   if (settleMs > 0) {
     await page.waitForTimeout(settleMs);
